@@ -16,6 +16,7 @@ export interface ChapterSummary {
 
 export interface Chapter extends ChapterSummary {
   storyId: string;
+  epub?: { packageId: string; language: string };
   html: string;
   contentHash: string;
   sanitizerVersion: string;
@@ -41,7 +42,7 @@ export const DEFAULT_PREFERENCES: Preferences = { theme: 'light', fontSize: 20, 
 
 export interface StoryMetadata {
   id: string;
-  source: 'fixture' | 'spacebattles';
+  source: 'fixture' | 'spacebattles' | 'epub';
   threadId: string;
   title: string;
   author: string | null;
@@ -49,6 +50,8 @@ export interface StoryMetadata {
   categoryId: string | null;
 }
 export interface StorySummary extends StoryMetadata {
+  /** A saved package generation, used to reject stale file actions. */
+  packageId?: string;
   total: number;
   downloaded: number;
   unread: number;
@@ -56,6 +59,7 @@ export interface StorySummary extends StoryMetadata {
   lastUpdateSuccessAt: number | null;
 }
 export interface StoryContentsEntry extends ChapterSummary {
+  role?: 'primary' | 'auxiliary';
   postId: string;
   sourceUrl: string;
   downloaded: boolean;

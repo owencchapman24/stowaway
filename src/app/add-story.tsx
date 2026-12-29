@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import { AppState, Keyboard, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from 'react-native';
 import { sourceOperations } from '../sources/native-operations';
 import type { ImportProgress } from '../importing/import-story';
@@ -7,7 +8,8 @@ import type { SourceImportResult } from '../sources/operations';
 import { BUILD_AUDIENCE } from '../config/build-audience';
 import { storyOrigin } from '../domain/source-capabilities';
 import type { StoryMetadata } from '../domain/types';
-import { sourceEligibility, SPACEBATTLES_ORIGIN } from '../sources/registry';
+import { EPUB_ORIGIN, sourceEligibility, SPACEBATTLES_ORIGIN } from '../sources/registry';
+import { EpubImport } from '../ui/epub-import';
 import { AppScreen, AppText, Button, Card, InlineBanner, LoadingState, OperationPanel, ScreenHeader, uiStyles as styles } from '../ui/components';
 import { importProgressText } from '../ui/operation-copy';
 import { useTheme } from '../ui/theme';
@@ -37,16 +39,22 @@ function AddStoryForm({ id }: { id: string }) {
   const eligibility = sourceEligibility(operationStory ? storyOrigin(operationStory) : id ? null : SPACEBATTLES_ORIGIN,
     id || story ? 'resume' : 'import', BUILD_AUDIENCE);
   const abort = useRef<AbortController | null>(null);
+  const fileActive = useRef(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const filesAllowed = !id && sourceEligibility(EPUB_ORIGIN, 'import-file', BUILD_AUDIENCE).status === 'allowed';
+  usePreventRemove(fileBusy, () => { abort.current?.abort(); });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
-    const subscription = AppState.addEventListener('change', (state) => { if (state !== 'active') abort.current?.abort(); });
+    const subscription = AppState.addEventListener('change', (state) => { if (state !== 'active' && !fileActive.current) abort.current?.abort(); });
     return () => { mounted.current = false; abort.current?.abort(); subscription.remove(); };
   }, []);
   useEffect(() => {
     let active = true;
     if (id) repository.getStory(id).then((story) => {
-      if (active) {
+      if (active && story?.source === 'epub') {
+        setLocalError('This book uses local files. Open its Contents from the Library.');
+      } else if (active) {
         setResumeTarget(story);
         setUrl(story?.sourceUrl ?? ''); setResult(story ? { story, failure: null } : null); setProgress(null);
         setLocalError(story ? null : 'Story is not in the local library.');
@@ -72,7 +80,7 @@ function AddStoryForm({ id }: { id: string }) {
     finally { abort.current = null; if (mounted.current) setRunning(false); }
   }
   function editUrl(value: string) {
-    if (id || prefilling || running) return;
+    if (id || prefilling || running || fileActive.current) return;
     setUrl(value); setResult(null); setProgress(null); setLocalError(null);
   }
 
@@ -80,8 +88,11 @@ function AddStoryForm({ id }: { id: string }) {
   return <AppScreen><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <View style={styles.section}>
-        <ScreenHeader title={id ? 'Resume Download' : 'Add Story'} back={<Button label="Return to Library" text="‹ Library" variant="tertiary"
-          onPress={() => { abort.current?.abort(); router.replace('/'); }} />} />
+        <ScreenHeader title={id ? 'Resume Download' : filesAllowed ? 'Add or Import' : 'Add Story'} back={<Button label="Return to Library" text="‹ Library" variant="tertiary"
+          disabled={fileBusy} onPress={() => { if (fileActive.current) return; abort.current?.abort(); router.replace('/'); }} />} />
+        {!id && <EpubImport allowPicker={filesAllowed} busy={() => !!abort.current} disabled={running} setOperation={(controller) => {
+          abort.current = controller; fileActive.current = !!controller; setFileBusy(!!controller);
+        }} />}
         {prefilling ? <LoadingState text="Loading saved story…" /> : id ? <>
           {story && <AppText>{story.title}: {story.downloaded} / {story.total} text chapters downloaded</AppText>}
           <AppText tone="secondary">Download the missing current chapters from this story.</AppText>
@@ -90,14 +101,14 @@ function AddStoryForm({ id }: { id: string }) {
           <Card><AppText>SpaceBattles URL</AppText>
             <TextInput accessibilityLabel="Public SpaceBattles thread URL" placeholder="https://forums.spacebattles.com/…"
               placeholderTextColor={theme.textSecondary} autoCapitalize="none" autoCorrect={false} keyboardType="url"
-              value={url} onChangeText={editUrl} editable={!running} multiline scrollEnabled
+              value={url} onChangeText={editUrl} editable={!running && !fileBusy} multiline scrollEnabled
               style={{ color: theme.textPrimary, backgroundColor: theme.surfaceSubtle, borderRadius: 10, padding: 12, minHeight: 88, fontSize: 17 }}
               onSubmitEditing={() => { if (url.trim() && !running) { Keyboard.dismiss(); void run(url); } }} />
           </Card>
           <AppText tone="caption">Only primary Threadmarks are imported. Downloads stay on this device.</AppText>
         </>}
         {!running && (!story || story.downloaded < story.total) && <Button label={id || story ? 'Resume Download' : 'Import story'}
-          text={id || story ? 'Resume Download' : 'Import Story'} variant="primary" disabled={prefilling || !(story?.sourceUrl ?? url).trim() || eligibility.status !== 'allowed'}
+          text={id || story ? 'Resume Download' : 'Import Story'} variant="primary" disabled={fileBusy || prefilling || !(story?.sourceUrl ?? url).trim() || eligibility.status !== 'allowed'}
           onPress={() => { Keyboard.dismiss(); void run(story?.sourceUrl ?? url); }} />}
         {running && <><OperationPanel title={id ? 'Resuming download' : 'Importing story'} message={importProgressText(progress)}
           completed={progress?.phase === 'downloading' ? progress.downloaded : undefined} total={progress?.phase === 'downloading' ? progress.total : undefined}
@@ -113,7 +124,7 @@ function AddStoryForm({ id }: { id: string }) {
           {!id && <AppText>{story.title}: {story.downloaded} / {story.total} text chapters downloaded</AppText>}
           <AppText tone="secondary">{story.downloaded === story.total ? 'All primary text downloaded.' : story.downloaded + ' of ' + story.total + ' chapters are available offline.'}</AppText>
           <Button label="Open story contents" text={id && !progress ? 'Back to Story' : 'Open Story'} variant={story.downloaded === story.total ? 'primary' : 'secondary'}
-            onPress={() => router.replace({ pathname: '/story', params: { story: story.id } })} />
+            disabled={fileBusy} onPress={() => { if (!fileActive.current) router.replace({ pathname: '/story', params: { story: story.id } }); }} />
         </Card>}
       </View>
     </ScrollView>

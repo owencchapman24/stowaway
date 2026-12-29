@@ -5,6 +5,9 @@ import { importStory } from '../src/importing/import-story';
 import { isStoryBusy, subscribeStoryOperations } from '../src/importing/ownership';
 import { RequestClient } from '../src/sources/spacebattles/request';
 import { S1Failure } from '../src/sources/spacebattles/types';
+import { epubBookId } from '../src/domain/epub';
+import { storyOrigin } from '../src/domain/source-capabilities';
+import { sourceEligibility } from '../src/sources/registry';
 
 const story: StoryMetadata = { source: 'spacebattles', id: 'spacebattles:thread:9001', threadId: '9001',
   sourceUrl: 'https://forums.spacebattles.com/threads/9001/', categoryId: '9', title: 'Synthetic M0', author: null };
@@ -23,6 +26,43 @@ function invoke(operations: Operations, operation: Acquisition, options?: Option
 }
 function gate() { let release!: () => void; const promise = new Promise<void>((resolve) => { release = resolve; }); return { promise, release }; }
 const acquisitions: Acquisition[] = ['import', 'resume', 'update', 'images'];
+
+const book = { ...story, source: 'epub' as const, id: epubBookId('a'.repeat(64)), threadId: 'sha256:' + 'a'.repeat(64),
+  packageId: '12345678-1234-4567-8123-123456789abc', downloaded: 2, total: 2, unread: 1,
+  lastUpdateAttemptAt: null, lastUpdateSuccessAt: null };
+test.each(['internal-personal', 'public', undefined])('EPUB capabilities and guarded dispatch for %p', async (audience) => {
+  const legacy = delegates(), files = { importFile: jest.fn(), manageFile: jest.fn(), recoverFiles: jest.fn() };
+  const ops = createSourceOperations(audience, legacy, files);
+  const origin = storyOrigin(book);
+  expect(origin).toMatchObject({ kind: 'file', source: 'epub', id: book.id });
+  for (const operation of ['read','read-state','locator','continue','cleanup','remove-copy','remove-story','repair-images','restore-copy'] as const) {
+    expect(sourceEligibility(origin, operation, audience).status).toBe('allowed');
+  }
+  for (const operation of ['import','resume','update','images','view-source','diagnostic','remove-downloads'] as const) {
+    expect(sourceEligibility(origin, operation, audience).status).toBe('unsupported');
+  }
+  for (const operation of ['resume','update','images'] as const) {
+    expect((await invoke(ops, operation, {}, book)).failure).toMatchObject({ code: 'unsupported-operation' });
+  }
+  await expect(ops.manageStory(book, 'story', repository, async () => {})).rejects.toMatchObject({ code: 'unsupported-operation' });
+  await expect(ops.manageFile({ ...book, packageId: '../invalid' }, 'remove-story', {})).rejects.toBeInstanceOf(SourceOperationFailure);
+  await expect(ops.manageFile({ ...book, threadId: '1' }, 'remove-copy', {})).rejects.toBeInstanceOf(SourceOperationFailure);
+  await expect(ops.manageFile(book, 'update' as never, {})).rejects.toBeInstanceOf(SourceOperationFailure);
+  if (audience === 'internal-personal') {
+    await ops.importFile(); await ops.manageFile(book, 'select-original', {});
+    expect(files.importFile).toHaveBeenCalledTimes(1);
+    expect(files.manageFile).toHaveBeenCalledTimes(1);
+  } else {
+    await expect(ops.importFile()).rejects.toMatchObject({ code: 'policy-disabled' });
+    await expect(ops.manageFile(book, 'select-original', {})).rejects.toMatchObject({ code: 'policy-disabled' });
+    expect(files.importFile).not.toHaveBeenCalled(); expect(files.manageFile).not.toHaveBeenCalled();
+  }
+  await ops.manageFile(book, 'repair-images', {});
+  expect(files.manageFile).toHaveBeenLastCalledWith({ bookId: book.id, packageId: book.packageId }, 'repair-images', {});
+  await ops.recoverFiles(book);
+  expect(files.recoverFiles).toHaveBeenCalledWith({ bookId: book.id, packageId: book.packageId });
+  for (const fn of Object.values(legacy)) expect(fn).not.toHaveBeenCalled();
+});
 
 test.each(acquisitions)('%s delegates once with the same options, callback ownership, result and returned failure', async (operation) => {
   const services = delegates(), operations = createSourceOperations('internal-personal', services);

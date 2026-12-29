@@ -5,6 +5,9 @@ import { LIMITS } from '../epub-spike/limits';
 import type { Seekable } from '../epub-spike/zip';
 import type { SqlDatabase } from '../storage/database';
 import { openNativeLibrary } from '../storage/native-library';
+import { nativeFiles } from '../storage/files';
+import { cleanupStoryRenders } from '../storage/render-cleanup';
+import type { EpubAction, SavedEdition } from '../storage/epub-maintenance';
 import { relativeFile } from '../storage/file-primitives';
 import { createEpubImporter } from './epub-import';
 import { ImportFileError, type EpubFiles } from './epub-files';
@@ -95,10 +98,12 @@ const files: EpubFiles = {
   },
 };
 
-// Until M1b.3 registers file import, no route calls this internal service.
 const services = new WeakMap<SqlDatabase, ReturnType<typeof createEpubImporter>>();
 export async function nativeEpubImporter() {
   if (BUILD_AUDIENCE !== 'internal-personal') throw new Error('EPUB import is unavailable in this build.');
+  return localService();
+}
+async function localService() {
   // Never allow a different database to classify the normal library's files as orphans.
   const { db } = await openNativeLibrary();
   let service = services.get(db);
@@ -107,4 +112,21 @@ export async function nativeEpubImporter() {
     services.set(db, service);
   }
   return service;
+}
+
+type Service = ReturnType<typeof createEpubImporter>;
+export async function importFile(...args: Parameters<Service['selectAndImport']>) {
+  return (await nativeEpubImporter()).selectAndImport(...args);
+}
+export async function manageFile(target: SavedEdition, action: EpubAction,
+  options: Omit<NonNullable<Parameters<Service['manage']>[2]>, 'cleanupRenders'>) {
+  const service = action === 'select-original' ? await nativeEpubImporter() : await localService();
+  return service.manage(target, action, { ...options, cleanupRenders: () => cleanupStoryRenders(nativeFiles(), target.bookId) });
+}
+export async function recoverFiles(target?: SavedEdition) {
+  const result = await (await localService()).recover(target?.packageId);
+  if (target) {
+    try { await cleanupStoryRenders(nativeFiles(), target.bookId); } catch { result.pending = true; }
+  }
+  return result;
 }

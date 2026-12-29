@@ -314,10 +314,11 @@ test('foreign keys are checked even on transaction connections without enforceme
 test('legacy operations on a mixed library leave published EPUB rows and files alone', async () => {
   const id = await ready(); await storage.publish(id);
   const repo = createRepository(host.db), cid = epubChapterId(data.book, 1);
-  expect(await repo.getStory(data.book)).toBeNull();
-  expect(await repo.getChapter(cid)).toBeNull();
-  expect(await repo.listStories()).toEqual([]);
-  expect(await repo.listChapters()).toEqual([]);
+  expect(await repo.getStory(data.book)).toMatchObject({ source: 'epub', packageId: id, total: 3, downloaded: 3, unread: 3 });
+  expect(await repo.getChapter(cid)).toMatchObject({ id: cid, html: data.chapters[1]!.html, epub: { packageId: id } });
+  expect(await repo.listStories()).toEqual([await repo.getStory(data.book)]);
+  expect((await repo.listChapters()).map((c) => c.id)).toEqual(data.chapters.map((c) => epubChapterId(data.book, c.ordinal)));
+  expect((await repo.listContents(data.book)).map((c) => c.role)).toEqual(['primary','primary','auxiliary']);
   await expect(repo.replaceChapterContent(cid, data.chapters[1]!)).rejects.toThrow('Unknown chapter');
   await expect(repo.commitDownloadedChapter(data.book, 'spine:1', data.chapters[1]!)).rejects.toThrow('manifest');
   const metadata = { source: 'spacebattles' as const, id: 'spacebattles:thread:9001', threadId: '9001',

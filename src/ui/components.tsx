@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import type { ContinueReadingTarget, StoryContentsEntry, StorySummary } from '../domain/types';
 import { useTheme } from './theme';
+import { editionLabel } from '../domain/epub';
 
 export function AppScreen({ children }: { children: ReactNode }) {
   const theme = useTheme();
@@ -77,16 +78,18 @@ export function OperationPanel({ title, message, completed, total, cancelLabel, 
     <Button label={cancelLabel} text="Cancel" variant="tertiary" onPress={onCancel} />
   </Card>;
 }
-export function storySummary(story: Pick<StorySummary, 'downloaded' | 'total' | 'unread'>) {
+export function storySummary(story: Pick<StorySummary, 'downloaded' | 'total' | 'unread'> & Partial<Pick<StorySummary, 'source'>>) {
+  if (story.source === 'epub') return `EPUB · ${story.downloaded ? story.total + ' sections' : 'Reading copy removed'} · ${story.unread ? story.unread + ' unread' : 'All read'}`;
   return `${story.downloaded < story.total ? `${story.downloaded} of ${story.total} downloaded` : `${story.total} chapters`} · ${story.unread ? `${story.unread} unread` : 'All read'}`;
 }
 export function StoryRow({ story, onPress }: { story: StorySummary; onPress(): void }) {
   const theme = useTheme();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Open ${story.title}`}
-    accessibilityValue={{ text: [story.author, storySummary(story)].filter(Boolean).join('. ') }} onPress={onPress}
+    accessibilityValue={{ text: [story.author, storySummary(story), editionLabel(story.id)].filter(Boolean).join('. ') }} onPress={onPress}
     style={({ pressed }) => [uiStyles.listRow, { backgroundColor: pressed ? theme.accentSoft : theme.profile === 'stowaway' ? theme.canvas : theme.surface, borderColor: theme.border }]}>
     <View style={uiStyles.flex}><Text style={[typeStyles.rowTitle, { color: theme.textPrimary, fontFamily: theme.displayFont, fontSize: theme.displayFont ? 20 : 17, lineHeight: theme.displayFont ? 26 : 22, fontWeight: theme.displayFont ? '400' : '600' }]}>{story.title}</Text>
-      {story.author && <AppText tone="secondary">{story.author}</AppText>}<AppText tone="secondary">{storySummary(story)}</AppText></View>
+      {story.author && <AppText tone="secondary">{story.author}</AppText>}<AppText tone="secondary">{storySummary(story)}</AppText>
+      {story.source === 'epub' && <AppText tone="caption">{editionLabel(story.id)}</AppText>}</View>
     <Text accessible={false} style={{ color: theme.textSecondary, fontSize: 24 }}>›</Text>
   </Pressable>;
 }
@@ -97,6 +100,7 @@ export function ContinueReadingCard({ target, disabled = false, onPress }: { tar
     style={({ pressed }) => [uiStyles.card, { backgroundColor: pressed ? theme.surfaceSubtle : theme.accentSoft, borderColor: theme.border, borderRadius: theme.cardRadius, padding: theme.profile === 'stowaway' ? 20 : 16, opacity: disabled ? .45 : 1 }]}>
     <Text style={[typeStyles.rowTitle, { color: theme.textPrimary, fontFamily: theme.displayFont, fontSize: theme.displayFont ? 24 : 17, lineHeight: theme.displayFont ? 30 : 22, fontWeight: theme.displayFont ? '400' : '600' }]}>{target.storyTitle}</Text>
     <AppText tone="secondary">{target.chapterTitle}</AppText>
+    {!!editionLabel(target.storyId) && <AppText tone="caption">{editionLabel(target.storyId)}</AppText>}
     {!target.currentlyListed && <AppText tone="caption">Saved chapter no longer listed</AppText>}
     <Text style={[typeStyles.body, { color: theme.accent, fontWeight: '600' }]}>Continue Reading ›</Text>
   </Pressable>;
@@ -105,7 +109,9 @@ export function ChapterRow({ entry, saved = false, disabled, readingDisabled = f
   entry: StoryContentsEntry; saved?: boolean; disabled: boolean; readingDisabled?: boolean; onOpen(): void; onToggle(): void;
 }) {
   const theme = useTheme();
-  const state = `${entry.isRead ? 'Read' : 'Unread'} · ${entry.downloaded ? 'Downloaded' : 'Not downloaded'}`;
+  const availability = entry.role ? (entry.downloaded ? 'Available offline' : 'Reading copy removed')
+    : (entry.downloaded ? 'Downloaded' : 'Not downloaded');
+  const state = `${entry.isRead ? 'Read' : 'Unread'} · ${availability}${entry.role === 'auxiliary' ? ' · Supplement' : ''}`;
   return <View style={[uiStyles.chapter, { borderColor: theme.border }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={`Read ${entry.title}`}
       accessibilityValue={{ text: `${saved ? 'Saved chapter no longer listed' : 'Chapter ' + (entry.position + 1)}. ${state}` }}
@@ -113,7 +119,8 @@ export function ChapterRow({ entry, saved = false, disabled, readingDisabled = f
       style={({ pressed }) => [uiStyles.chapterTarget, { backgroundColor: pressed ? theme.accentSoft : 'transparent', opacity: disabled ? .55 : 1 }]}>
       {!saved && <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 22, minWidth: 24 }}>{entry.position + 1}</Text>}
       <View style={{ flex: 1, gap: 4 }}><Text style={[typeStyles.rowTitle, { color: theme.textPrimary, fontWeight: '500' }]}>{entry.title}</Text>
-        {!entry.downloaded && <AppText tone="caption">↓ Not downloaded</AppText>}
+        {entry.role === 'auxiliary' && <AppText tone="caption">Supplement</AppText>}
+        {!entry.downloaded && <AppText tone="caption">{entry.role ? availability : '↓ Not downloaded'}</AppText>}
       </View>
     </Pressable>
     <Pressable accessibilityRole="button" accessibilityLabel={`Mark ${entry.title} as ${entry.isRead ? 'unread' : 'read'}`}

@@ -14,7 +14,9 @@ export function readerDocument(chapter: Chapter, locator: Locator | null, prefer
   const config = scriptJson({ chapterId: chapter.id, contentHash: chapter.contentHash, session, locator });
   // session is an app-generated UUID, never source input.
   if (!/^[a-f0-9-]{36}$/.test(session)) throw new Error('Invalid reader session.');
-  return `<!doctype html><html lang="en" data-theme="${prefs.theme}" data-font="${prefs.font}"><head>
+  const language = chapter.epub?.language;
+  const lang = language && /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,6}$/.test(language) ? language : 'en';
+  return `<!doctype html><html lang="${lang}" data-theme="${prefs.theme}" data-font="${prefs.font}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${session}'; style-src 'nonce-${session}'; img-src 'self' file:; connect-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>${escapeHtml(chapter.title)}</title>

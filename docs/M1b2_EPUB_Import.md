@@ -67,4 +67,4 @@ Each report contains 45 expected validation rejections and four intentional canc
 
 ## Next verification
 
-M1b.3 covers source registration and operations, Library, Contents, Continue Reading, reader and image lookup, repair and removal. M1b.4 needs a physical iPhone for provider behavior, low space, large imports and cleanup responsiveness, forced termination, persistent offline reading and existing SpaceBattles regressions. Expo exports and mocked native tests cannot establish that evidence.
+[M1b.3](M1b3_EPUB_Library.md) covers source registration and operations, Library, Contents, Continue Reading, reader and image lookup, repair and removal. M1b.4 needs a physical iPhone for provider behavior, low space, large imports and cleanup responsiveness, forced termination, persistent offline reading and existing SpaceBattles regressions. Expo exports and mocked native tests cannot establish that evidence.
