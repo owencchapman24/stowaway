@@ -1,9 +1,10 @@
 import type { XmlElement } from '@rgrove/parse-xml';
+import type { EpubChapter, EpubImage, EpubValidation } from '../domain/epub';
 import { validateSourceImage, SOURCE_IMAGE_LIMITS, ImageRejected } from '../images/validate';
 import { utf8, decodeUtf8 } from './bytes';
 import { canonicalChapter } from './canonical';
 import { EpubFailure, LIMITS, requireEpub, checkpoint, measureSync, type Context } from './limits';
-import { hashImage } from './hash';
+import { hashBytes, hashImage } from './hash';
 import { archivePath, resolveReference } from './paths';
 import { children, descendants, elements, nameOf, namespacedAttribute, NS, strictXml } from './xml';
 import { indexZip, packageHash, readMember, type Member, type Seekable } from './zip';
@@ -17,6 +18,11 @@ export interface PackageResult {
   packageHash: string; navigationLabels: number; warnings: string[];
 }
 export interface ProcessOptions { onChapter?: (chapter: Awaited<ReturnType<typeof canonicalChapter>>, summary: ChapterSummary) => void; }
+/** Each write must settle before processing continues. Outputs stay private until the final result. */
+export interface EpubSink {
+  image(file: EpubImage, bytes: Uint8Array): Promise<void>;
+  chapter(chapter: EpubChapter): Promise<void>;
+}
 /** Only core validation failures may satisfy a corpus rejection expectation. */
 export class ProcessingFailure extends EpubFailure {
   constructor(readonly origin: 'validation' | 'read' | 'assertion' | 'unexpected' | 'cancelled' | 'cleanup', code: EpubFailure['code']) { super(code); }
@@ -28,6 +34,22 @@ function exactlyOne(parent: XmlElement, uri: string, tag: string) {
 
 /** Owns/always closes the supplied handle. Never imports persistence or networking. */
 export async function processEpub(input: Seekable, ctx: Context, options: ProcessOptions = {}): Promise<PackageResult> {
+  return (await processPackage(input, ctx, options)).result;
+}
+
+export async function processEpubForImport(input: Seekable, ctx: Context, sink: EpubSink): Promise<EpubValidation> {
+  const { result, opfPath, chapterCount } = await processPackage(input, ctx, {}, sink);
+  const { packageHash, canonicalBytes, metadata } = result;
+  return { packageHash, canonicalBytes, metadata, opfPath, chapterCount };
+}
+
+async function processPackage(input: Seekable, ctx: Context, options: ProcessOptions, sink?: EpubSink) {
+  // Adapter errors must never count as successful validation rejections in the diagnostic.
+  async function deliver(write: () => Promise<void>) {
+    try { await write(); }
+    catch { throw ctx.signal?.aborted ? new ProcessingFailure('cancelled', 'cancelled') : new ProcessingFailure('unexpected', 'io'); }
+    await checkpoint(ctx, 'resource');
+  }
   // Adapter exceptions (even EpubFailure instances) are not EPUB validation.
   const file: Seekable = {
     get size() {
@@ -49,9 +71,11 @@ export async function processEpub(input: Seekable, ctx: Context, options: Proces
   try {
     const zip = await indexZip(file, ctx);
     const required = (path: string): Member => { const m = zip.get(path); requireEpub(m && !m.directory, 'package'); return m; };
-    const readXml = async (path: string, cap: number) => {
+    const readXml = async (path: string, cap: number, observe?: (raw: Uint8Array) => Promise<void>) => {
       await checkpoint(ctx, 'resource', true);
-      return strictXml(await readMember(file, required(path), cap, ctx), ctx);
+      const raw = await readMember(file, required(path), cap, ctx);
+      if (observe) await observe(raw);
+      return strictXml(raw, ctx);
     };
     const mime = required('mimetype');
     requireEpub(mime.local === 0 && mime.method === 0 && !(mime.flags & 8) && mime.data === 38 && mime.size === 20, 'package');
@@ -142,7 +166,7 @@ export async function processEpub(input: Seekable, ctx: Context, options: Proces
     }
     const result: PackageResult = { version, metadata, chapters: [], canonicalBytes: 0, acceptedImages: 0, acceptedImageBytes: 0,
       packageHash: '', navigationLabels: labels.size, warnings: ['internal-links-inert', 'source-styles-discarded', 'unread-members-not-crc-verified'] };
-    type Inspected = Omit<ImageResult, 'blockId'>;
+    type Inspected = Omit<ImageResult, 'blockId'> & { file?: EpubImage };
     const imageCache = new Map<string, Inspected>(), digests = new Set<string>();
     async function inspectImage(path: string): Promise<Inspected> {
       const cached = imageCache.get(path); if (cached) return cached;
@@ -159,8 +183,14 @@ export async function processEpub(input: Seekable, ctx: Context, options: Proces
             const digest = await hashImage(bytes, ctx);
             if (!digests.has(digest) && (result.acceptedImages >= LIMITS.images || result.acceptedImageBytes + bytes.length > LIMITS.imageBytes)) image.reason = 'image-total-budget';
             else {
-              if (!digests.has(digest)) { digests.add(digest); result.acceptedImages++; result.acceptedImageBytes += bytes.length; }
+              const first = !digests.has(digest);
+              if (first) { digests.add(digest); result.acceptedImages++; result.acceptedImageBytes += bytes.length; }
               image = { state: 'accepted', reason: null, format: validated.format, width: validated.width, height: validated.height };
+              if (sink) {
+                const descriptor = { ...validated, digest };
+                if (first) await deliver(() => sink.image(descriptor, bytes));
+                image.file = descriptor;
+              }
             }
           } catch (error) { if (!(error instanceof ImageRejected)) throw error; image.reason = error.reason; }
         }
@@ -169,7 +199,11 @@ export async function processEpub(input: Seekable, ctx: Context, options: Proces
     }
     for (const [ordinal, entry] of plan.entries()) {
       await checkpoint(ctx, 'chapter', true);
-      const root = await readXml(entry.item.path, LIMITS.xhtml), chapter = await canonicalChapter(root, ctx);
+      let resourceHash = '';
+      const root = await readXml(entry.item.path, LIMITS.xhtml, sink ? async (raw) => {
+        resourceHash = await hashBytes(raw, ctx);
+      } : undefined);
+      const chapter = await canonicalChapter(root, ctx);
       // Count all serialized canonical fields, not just visible HTML.
       await checkpoint(ctx, 'chapter', true);
       const bytes = measureSync(ctx, 'outputAssembly', () => utf8(JSON.stringify({ html: chapter.html, blockIds: chapter.blockIds, links: chapter.links, sanitizerVersion: chapter.sanitizerVersion, contentHash: chapter.contentHash })).length);
@@ -177,6 +211,7 @@ export async function processEpub(input: Seekable, ctx: Context, options: Proces
       const heading = descendants(root).find((n) => nameOf(n).uri === NS.xhtml && /^h[1-6]$/.test(nameOf(n).local));
       const title = labels.get(entry.item.path) || plain(heading?.text ?? '', 512) || plain(children(children(root, NS.xhtml, 'head')[0] ?? root, NS.xhtml, 'title')[0]?.text ?? '', 512) || `Section ${ordinal + 1}`;
       const summary: ChapterSummary = { ordinal, role: entry.role, title, bytes, images: [] }; let instances = 0, pixels = 0;
+      const placements: EpubChapter['images'] = [];
       for (const reference of chapter.images) {
         await checkpoint(ctx, 'resource'); let image: Inspected;
         if (instances >= LIMITS.chapterImages) image = { state: 'omitted', reason: 'chapter-image-budget' };
@@ -191,14 +226,27 @@ export async function processEpub(input: Seekable, ctx: Context, options: Proces
             else { pixels += area; instances++; }
           }
         }
-        summary.images.push({ blockId: reference.blockId, ...image });
+        const { blockId } = reference;
+        if (sink) {
+          if (image.state === 'accepted') {
+            requireEpub(image.file, 'assertion');
+            placements.push({ blockId, file: image.file });
+          } else placements.push({ blockId, reason: image.reason! });
+        } else summary.images.push({ blockId, ...image });
       }
       await checkpoint(ctx, 'chapter', true);
+      if (sink) {
+        const { html, blockIds, links, sanitizerVersion, contentHash } = chapter;
+        await deliver(() => sink.chapter({ ordinal, role: entry.role, title, resourceHash,
+          itemId: entry.item.id, resourcePath: entry.item.path, html, blockIds, links, sanitizerVersion, contentHash, images: placements }));
+        continue;
+      }
       try { measureSync(ctx, 'expectations', () => options.onChapter?.(chapter, summary)); }
       catch { throw new ProcessingFailure('assertion', 'assertion'); }
       result.chapters.push(summary);
     }
-    result.packageHash = await packageHash(file, ctx); return result;
+    result.packageHash = await packageHash(file, ctx);
+    return { result, opfPath, chapterCount: plan.length };
   } catch (error) {
     if (error instanceof ProcessingFailure) throw error;
     if (error instanceof EpubFailure) {

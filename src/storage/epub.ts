@@ -2,7 +2,7 @@ import { epubBookId, epubChapterId, isSha256, type EpubAttempt, type EpubChapter
 import { hashText } from '../epub-spike/hash';
 import { checkAbort, context, LIMITS } from '../epub-spike/limits';
 import { serializeWrites, type SqlConnection, type SqlDatabase } from './database';
-import { imagePath, originalPath, requireValid, validateAttempt, validateChapter, validateResult,
+import { attemptDirectory, imagePath, originalPath, requireValid, validateAttempt, validateChapter, validateResult,
   verifyImage, verifyOriginal, type OpenEpubFile } from './epub-validation';
 
 interface AttemptRow extends EpubAttempt { validation: string | null; seal: string | null; }
@@ -35,6 +35,15 @@ async function clearAttempt(tx: SqlConnection, id: string) {
   // Expo's transaction connection may have foreign_keys off. Never depend on cascades.
   await tx.runAsync('DELETE FROM epub_staged_chapters WHERE attempt_id = ?', id);
   await tx.runAsync('DELETE FROM epub_attempts WHERE id = ?', id);
+}
+
+// A missing folder is not proof that an ID is free. Protect all published paths,
+// including any historical/foreign references into a generated namespace.
+async function referenced(tx: SqlConnection, id: string) {
+  const prefix = attemptDirectory(id) + '/%';
+  return !!await tx.getFirstAsync(`SELECT 1 FROM local_imports WHERE package_id = ? OR package_relative_path LIKE ?
+    UNION ALL SELECT 1 FROM chapter_images WHERE relative_path LIKE ?
+    UNION ALL SELECT 1 FROM assets WHERE relative_path LIKE ? LIMIT 1`, id, prefix, prefix, prefix);
 }
 
 async function writeBook(tx: SqlConnection, a: EpubAttempt, result: EpubValidation) {
@@ -84,7 +93,7 @@ async function walk(tx: SqlConnection, a: AttemptRow, result: EpubValidation, si
     const bytes = await validateChapter(a, c, ctx);
     requireValid(c.ordinal === ordinal && bytes === row.canonical_bytes && !resources.has(c.resourcePath) && !items.has(c.itemId), 'spine entry');
     resources.add(c.resourcePath); items.add(c.itemId);
-    requireValid(await hashText(row.payload, ctx) === row.payload_hash, 'staged payload');
+    requireValid(await hashText(row.payload, ctx, 'batch') === row.payload_hash, 'staged payload');
     hashes.push(row.payload_hash);
     canonical += bytes;
     requireValid(canonical <= result.canonicalBytes, 'canonical budget');
@@ -110,11 +119,30 @@ async function walk(tx: SqlConnection, a: AttemptRow, result: EpubValidation, si
 export function createEpubStorage(db: SqlDatabase, open: OpenEpubFile) {
   const write = serializeWrites(db);
   return {
+    async privateAttempts() {
+      return (await db.getAllAsync<{ id: string }>('SELECT id FROM epub_attempts')).map((a) => a.id);
+    },
+    async publishedPackages() {
+      return new Set((await db.getAllAsync<{ id: string }>('SELECT package_id AS id FROM local_imports')).map((a) => a.id));
+    },
+    async canAllocate(id: string) {
+      return !await referenced(db, id) && !await db.getFirstAsync('SELECT 1 FROM epub_attempts WHERE id = ?', id);
+    },
+    /** The caller holds the attempt lease through file cleanup, strictly after COMMIT. */
+    async releaseUnpublished(id: string) {
+      let released = false;
+      await write(async (tx) => {
+        if (await referenced(tx, id)) return;
+        await clearAttempt(tx, id);
+        released = true;
+      });
+      return released;
+    },
     async begin(input: EpubAttempt) {
       const a = { ...input };
       validateAttempt(a);
       await write(async (tx) => {
-        requireValid(!await tx.getFirstAsync('SELECT 1 FROM local_imports WHERE package_id = ?', a.id), 'attempt reuse');
+        requireValid(!await referenced(tx, a.id), 'attempt reuse');
         await tx.runAsync('INSERT INTO epub_attempts(id, package_sha256, package_bytes) VALUES (?, ?, ?)', a.id, a.packageHash, a.byteLength);
       });
     },

@@ -6,7 +6,7 @@ export const HASH_CHUNK = 16_384;
 export const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 /** Exactly SHA-256(UTF8(source)); do not cut a surrogate pair between encodes. */
-export async function hashText(source: string, ctx: Context) {
+export async function hashText(source: string, ctx: Context, mode: 'single' | 'batch' = 'single') {
   const hash = sha256.create();
   for (let at = 0; at < source.length;) {
     await checkpoint(ctx, 'hash');
@@ -15,14 +15,18 @@ export async function hashText(source: string, ctx: Context) {
       source.charCodeAt(end) >= 0xdc00 && source.charCodeAt(end) <= 0xdfff) end--;
     measureSync(ctx, 'contentHash', () => hash.update(utf8(source.slice(at, end)))); at = end;
   }
-  await checkpoint(ctx, 'hash', true);
+  // A storage walk shares one context across all rows. Keep the same abort and
+  // elapsed-time checks without forcing an extra timer after every short field.
+  await checkpoint(ctx, 'hash', mode === 'single');
   return hex(measureSync(ctx, 'contentHash', () => hash.digest()));
 }
-export async function hashImage(bytes: Uint8Array, ctx: Context) {
+export async function hashBytes(bytes: Uint8Array, ctx: Context, operation: 'contentHash' | 'imageHash' = 'contentHash') {
   const hash = sha256.create();
   for (let at = 0; at < bytes.length; at += HASH_CHUNK) {
     await checkpoint(ctx, 'hash');
-    measureSync(ctx, 'imageHash', () => hash.update(bytes.subarray(at, at + HASH_CHUNK)));
+    measureSync(ctx, operation, () => hash.update(bytes.subarray(at, at + HASH_CHUNK)));
   }
-  return hex(measureSync(ctx, 'imageHash', () => hash.digest()));
+  return hex(measureSync(ctx, operation, () => hash.digest()));
 }
+
+export const hashImage = (bytes: Uint8Array, ctx: Context) => hashBytes(bytes, ctx, 'imageHash');

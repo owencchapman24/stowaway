@@ -57,8 +57,8 @@ Three serial runs of `npm.cmd run epub:host-report` followed the tests and expor
 
 The 49 diagnostic notes in each run describe 45 expected validation rejections and 4 intentional cancellations. No case was skipped. Local copies are under `dist/m1a-reports/M1b1-host-{1,2,3}.json` and excluded from source control.
 
-## Remaining work
+## Follow-up
 
-**M1b.2** will own Files selection and the durable copy, size/storage checks, chunked hashing, retained bytes for accepted images, failure cleanup, cancellation and restart recovery. Extend the synchronous M1a callback with an awaited sink so the processor waits for each chapter write. Supply OPF and resource identity, raw resource hashes and actual image bytes. Do not collect an entire book in memory or publish before final validation. Exercise late failures, duplicate races, interrupted commits and file readback. Measure the duration of the serialized publication transaction on representative books.
+[M1b.2 Files import and recovery](M1b2_EPUB_Import.md) implements selection, durable copies, size and space checks, incremental hashing, awaited image and chapter writes, cancellation and restart recovery. The notes include synthetic host timings for the serialized publication transaction.
 
 **M1b.3** will adapt source registration, Library projections, Contents, Continue Reading, reader lookup and image loading for local files. Keep source operations distinct and design removal and repair to protect retained originals and pending attempts. **M1b.4** needs physical iPhone migration, provider, low-storage, durability, offline restart and SpaceBattles regression checks. Earlier M1a device acceptance cannot establish these results or validate the updated native patches.

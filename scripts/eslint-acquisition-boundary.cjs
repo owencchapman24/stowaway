@@ -5,12 +5,15 @@ const sourceRoot = path.resolve(__dirname, '../src');
 const protectedModules = new Set([
   'importing/native',
   'importing/import-story',
+  'importing/epub-native',
+  'importing/epub-import',
   'images/native',
   'images/download',
   'sources/spacebattles/native',
   'sources/spacebattles/diagnostic',
   'sources/spacebattles/request',
   'storage/management-native',
+  'storage/native-library',
 ]);
 
 function staticString(node) {
