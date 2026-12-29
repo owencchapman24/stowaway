@@ -1,5 +1,7 @@
 # Stowaway
 
+**M2.1 is in local development.** [Library backup and isolated restore](docs/M2_1_Library_Backup.md) covers the combined SpaceBattles and EPUB Library. The current code rebuilds a separate test library. Files controls and replacement of live iPhone data are still ahead.
+
 **M1b.4 passed all three guided iPhone rounds**, as reported by Owen. The checks covered illustrated EPUB reading, two offline restarts, duplicate detection, separate editions, reading-copy restoration and a cancelled import followed by a successful 300-section retry. See the [iPhone results and unverified cases](docs/M1b4_iPhone_Acceptance.md#evidence-record). Run `npm run epub:iphone` to recreate the three original test books and transfer ZIP.
 
 **M1b.3 connects EPUBs to the iPhone Library and reader.** In the internal personal app, choose **＋ Add → Import EPUB from Files → Open Contents**. Choose a section or Start Reading. Books remain available offline with local images, Read marks and saved positions. [Using and testing EPUBs](docs/M1b3_EPUB_Library.md) covers supported files, recovery and the remaining iPhone checks. The [import service](docs/M1b2_EPUB_Import.md) was merged in [PR #19](https://github.com/owencchapman24/stowaway/pull/19).

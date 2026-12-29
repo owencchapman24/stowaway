@@ -32,7 +32,7 @@ const marker = 'stowaway-v1.owner';
 const signature = (id: string) => utf8('Stowaway EPUB 1\n' + id);
 const imageName = /^[a-f0-9]{64}\.(png|jpeg|webp)$/;
 
-export function markOwned(files: EpubFiles, id: string) {
+export function markOwned(files: Pick<EpubFiles, 'create'>, id: string) {
   const out = files.create(attemptDirectory(id) + '/' + marker);
   try { out.write(signature(id)); } finally { out.close(); }
 }
@@ -73,7 +73,7 @@ export async function retainImage(files: EpubFiles, path: string, bytes: Uint8Ar
 }
 
 /** Recovery needs proof of ownership even for a crash before the database attempt existed. */
-export async function ownedDirectory(files: EpubFiles, id: string) {
+export async function ownedDirectory(files: Pick<EpubFiles, 'kind' | 'open'>, id: string) {
   const dir = attemptDirectory(id), path = dir + '/' + marker;
   if (files.kind(dir) !== 'directory' || files.kind(path) !== 'file') return false;
   const file = await files.open(path);
