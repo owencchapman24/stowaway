@@ -88,6 +88,33 @@ function source(posts = ['101', '103'], changed = false) {
 }
 function gate() { let release!: () => void; const promise = new Promise<void>((resolve) => { release = resolve; }); return { promise, release }; }
 
+test('populated v6 to v7 preserves all rows including the image files, pending, unlisted, and removed-download state', async () => {
+  host.close(); host = hostSqlite(join(folder, 'v6.db')); await migrate(host.db, 6); repo = createRepository(host.db);
+  const { a } = await initial();
+  await repo.manageStory(other, 'downloads', { cleanup: async () => {} });
+  const before = await snapshot(), contents = await repo.listContents(id), saved = await repo.listSavedUnlisted(id);
+  host.failNextCommit();
+  await expect(migrate(host.db)).rejects.toThrow('commit failure');
+  expect(await snapshot()).toEqual(before);
+  expect(await host.db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 6 });
+  expect(await host.db.getAllAsync("SELECT name FROM sqlite_master WHERE name LIKE 'epub_%' OR name LIKE 'local_import%'")).toEqual([]);
+  await migrate(host.db); await migrate(host.db);
+  const entries = before.threadmark_entries as { story_id: string; post_id: string }[];
+  expect(await snapshot()).toEqual({ ...before, threadmark_entries: entries.map((e) =>
+    ({ ...e, chapter_id: `${e.story_id}:post:${e.post_id}` })) });
+  expect(await repo.listContents(id)).toEqual(contents);
+  expect(await repo.listSavedUnlisted(id)).toEqual(saved);
+  expect(await repo.getLocator(cid)).toEqual(a.locator);
+  expect(files.exists(a.path)).toBe(true);
+  await remove('downloads');
+  expect(await repo.getStory(id)).toMatchObject({ downloaded: 0 });
+  await body();
+  expect(await repo.getStory(id)).toMatchObject({ downloaded: 1 });
+  await remove('story');
+  expect(await repo.getStory(id)).toBeNull();
+  expect(await host.db.getAllAsync('PRAGMA foreign_key_check')).toEqual([]);
+});
+
 test.each([0, 1, 2, 3, 4, 5])('fresh/v%s -> v6 preserves available chapters, passage, preferences and fixture; retry is idempotent', async (version) => {
   host.close(); host = hostSqlite(join(folder, 'migration.db'));
   let baseline: unknown = null;
@@ -99,7 +126,7 @@ test.each([0, 1, 2, 3, 4, 5])('fresh/v%s -> v6 preserves available chapters, pas
     await repo.savePreferences({ theme: 'dark', fontSize: 26 });
     baseline = { chapter, locator: await repo.getLocator(chapter.id), settings: await repo.getPreferences(), asset: await repo.getAssetPath() };
   }
-  await migrate(host.db); await migrate(host.db); repo = createRepository(host.db);
+  await migrate(host.db, 6); await migrate(host.db, 6); repo = createRepository(host.db);
   expect(await host.db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 6 });
   if (version) {
     const chapter = (await repo.getChapter((await repo.listChapters())[0]!.id))!;
@@ -112,14 +139,14 @@ test.each([0, 1, 2, 3, 4, 5])('fresh/v%s -> v6 preserves available chapters, pas
 test('populated v5 migration preserves every old field, images, flags, timestamps and locators; rollback/retry and newer rejection', async () => {
   host.close(); host = hostSqlite(join(folder, 'v5.db')); await migrate(host.db, 5); repo = createRepository(host.db);
   await initial(); const before = await snapshot(); host.failNextCommit();
-  await expect(migrate(host.db)).rejects.toThrow('commit failure');
+  await expect(migrate(host.db, 6)).rejects.toThrow('commit failure');
   expect(await snapshot()).toEqual(before); expect(await host.db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 5 });
-  await migrate(host.db); await migrate(host.db);
+  await migrate(host.db, 6); await migrate(host.db, 6);
   const after = await snapshot();
   expect(after).toEqual({ ...before, chapters: (before.chapters as object[]).map((chapter) => ({ ...chapter, body_available: 1 })) });
   await expect(host.db.runAsync('UPDATE chapters SET body_available = 2')).rejects.toThrow('CHECK');
   await expect(host.db.runAsync('UPDATE chapters SET body_available = NULL')).rejects.toThrow('NOT NULL');
-  await host.db.execAsync('PRAGMA user_version = 7'); await expect(migrate(host.db)).rejects.toThrow('newer'); expect(await snapshot()).toEqual(after);
+  await host.db.execAsync('PRAGMA user_version = 7'); await expect(migrate(host.db, 6)).rejects.toThrow('newer'); expect(await snapshot()).toEqual(after);
 });
 
 test('remove downloads retains exact metadata/current+unlisted identities/read flags/locators/history, clears all body/image data and is idempotent', async () => {
@@ -236,6 +263,24 @@ test('management validates actual source/thread identity and rejects fixture, ma
     await expect(s2a.manageStory(metadata, 'story', { cleanup: clean })).rejects.toThrow(); await migrate(isolated.db, 1);
     expect(await isolated.db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 1 }); expect(await isolated.db.getAllAsync('SELECT * FROM chapters')).toEqual(baseline);
   } finally { isolated.close(); }
+});
+
+test('canonical chapter writes reserve the story before yielding and still verify its stored owner', async () => {
+  const { a } = await initial();
+  for (const save of [() => repo.markChapterRead(cid), () => repo.saveLocator(a.locator)]) {
+    const pending = save();
+    expect(() => acquireStory(id)).toThrow('already has');
+    await pending;
+  }
+  const wrongId = `${otherId}:post:777`;
+  await host.db.runAsync(`INSERT INTO chapters(id, story_id, post_id, title, position, html,
+      content_hash, sanitizer_version, block_ids, links)
+    SELECT ?, story_id, '777', title, 7, html, content_hash, sanitizer_version, block_ids, links
+    FROM chapters WHERE id=?`, wrongId, cid);
+  await host.db.runAsync(`INSERT INTO threadmark_entries(story_id, post_id, chapter_id, title, position, source_url)
+    VALUES (?, '777', ?, 'Mismatched owner', 7, '')`, id, wrongId);
+  await expect(repo.markChapterRead(wrongId)).rejects.toThrow('downloaded chapter');
+  await expect(repo.saveLocator({ ...a.locator, chapterId: wrongId })).rejects.toThrow('stale');
 });
 
 test('ownership blocks removal during import/update/images or local read/locator writes, holds through cleanup + final refresh, deduplicates removal', async () => {

@@ -39,7 +39,7 @@ export function createManagementRepository(db: SqlDatabase, write: ReturnType<ty
         try {
           await write(async (tx) => {
             const version = await tx.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-            if (version?.user_version !== 6) throw new Error('Library management requires normal schema v6.');
+            if (version?.user_version !== 6 && version?.user_version !== 7) throw new Error('Library management requires normal schema v6 or v7.');
             const actual = await tx.getFirstAsync<{ source: string; thread_id: string }>('SELECT source, thread_id FROM stories WHERE id = ?', expected.id);
             if (!actual) throw new ImportFailure('storage', 'This story is no longer in the local library. Nothing was removed or recreated.');
             if (actual.source !== expected.source || actual.thread_id !== expected.threadId) throw new ImportFailure('storage', 'Stored story identity changed. Nothing was removed; reopen contents before retrying.');
