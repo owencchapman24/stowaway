@@ -20,20 +20,24 @@ function fields(value: object, keys: string[]) {
     Object.keys(value).length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(value, k));
 }
 
-function directory(id: string) {
-  requireValid(typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id), 'attempt ID');
+export function isAttemptId(id: string) {
+  return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+}
+
+export function attemptDirectory(id: string) {
+  requireValid(isAttemptId(id), 'attempt ID');
   return `epub/${id}`;
 }
 
 // Only generated names reach the file adapter. ZIP paths are provenance, never disk paths.
-export function originalPath(id: string) { return `${directory(id)}/original.epub`; }
+export function originalPath(id: string) { return `${attemptDirectory(id)}/original.epub`; }
 export function imagePath(id: string, image: EpubImage) {
   requireValid(isSha256(image.digest) && ['png', 'jpeg', 'webp'].includes(image.format), 'image key');
-  return `${directory(id)}/${image.digest}.${image.format}`;
+  return `${attemptDirectory(id)}/${image.digest}.${image.format}`;
 }
 
 export function validateAttempt(a: EpubAttempt) {
-  directory(a.id);
+  attemptDirectory(a.id);
   requireValid(isSha256(a.packageHash) && positive(a.byteLength, LIMITS.archive), 'package');
 }
 
@@ -67,7 +71,7 @@ export async function validateChapter(a: EpubAttempt, c: EpubChapter, ctx: Conte
       key === `link-${i + 1}` && anchors[i]?.[2] === key && typeof url === 'string' &&
       safeLink(url) === url && anchors[i]?.[1] === escapeHtml(url)), 'links');
   const bytes = utf8(JSON.stringify({ html, blockIds, links, sanitizerVersion, contentHash })).length;
-  requireValid(bytes <= LIMITS.canonical && await hashText(`${sanitizerVersion}\n${html}`, ctx) === contentHash, 'canonical hash');
+  requireValid(bytes <= LIMITS.canonical && await hashText(`${sanitizerVersion}\n${html}`, ctx, 'batch') === contentHash, 'canonical hash');
   requireValid(Array.isArray(c.images) && c.images.length <= blockIds.length, 'image count');
   const blocks = new Set(blockIds), placeholders = c.images.length ? placeholderBlocks(html) : null;
   let instances = 0, pixels = 0;

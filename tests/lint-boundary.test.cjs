@@ -11,12 +11,15 @@ const route = 'src/app/m0-lint-probe.ts';
 const implementations = [
   ['importing/native', 'importNativeStory'],
   ['importing/import-story', 'importStory'],
+  ['importing/epub-native', 'nativeEpubImporter'],
+  ['importing/epub-import', 'createEpubImporter'],
   ['images/native', 'downloadNativeImages'],
   ['images/download', 'downloadImages'],
   ['sources/spacebattles/native', 'sourceClient'],
   ['sources/spacebattles/diagnostic', 'runDiagnostic'],
   ['sources/spacebattles/request', 'RequestClient'],
   ['storage/management-native', 'manageNativeStory'],
+  ['storage/native-library', 'openNativeLibrary'],
 ];
 
 const denied = [
