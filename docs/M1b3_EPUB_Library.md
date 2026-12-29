@@ -44,7 +44,7 @@ Repair, restoration and reading-copy removal verify a fresh private copy before 
 
 ## M1b.4 physical iPhone checks
 
-These steps remain unverified on hardware. Use original test content. Avoid collecting personal prose, paths or screenshots that expose private books.
+Owen reported passing all three guided rounds. The [M1b.4 evidence record](M1b4_iPhone_Acceptance.md#evidence-record) identifies which checks below were exercised on the phone. For repeat testing, use original test content and avoid sharing private books or file paths.
 
 1. Verify an existing Library survives upgrade. Check a saved SpaceBattles passage, its Read state, local images and typography.
 2. Dismiss Files, select an EPUB, cancel during validation, then retry. Check the provider original remains unchanged. Repeat with an iCloud file and with a file already on the device.

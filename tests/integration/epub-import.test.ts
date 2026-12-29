@@ -3,7 +3,8 @@ import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, rea
   readSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { epubBookId, epubChapterId } from '../../src/domain/epub';
+import { editionLabel, epubBookId, epubChapterId } from '../../src/domain/epub';
+import { harborLog, lowWater } from '../fixtures/epub-iphone';
 import { createRepository } from '../../src/storage/repository';
 import { createLocalContentFiles } from '../../src/storage/local-files';
 import { cleanupStoryRenders, protectRender } from '../../src/storage/render-cleanup';
@@ -581,3 +582,78 @@ test('full removal rolls back before COMMIT and preserves other books and the pr
   expect(await repository().getStory(epubBookId(hash(second)))).toMatchObject({ unread: 3, downloaded: 3 });
   expect(hash(readFileSync(disk('picked.epub')))).toBe(hash(second));
 }, 12000);
+
+test('iPhone kit preserves the original passage when a matching-title repack is rejected, imported and removed', async () => {
+  const original = lowWater(), repack = lowWater(true);
+  expect(hash(original)).toBe('bf791762e06e40a6a450ee372ba4beca91d7e48c41710c4bdc5851fbbb6ca5f5');
+  const id = epubBookId(hash(original)), other = epubBookId(hash(repack));
+  expect(editionLabel(other)).toBe('Edition 1AA4DE05');
+  writeFileSync(disk('picked.epub'), original);
+  expect(await importer.selectAndImport()).toEqual({ status: 'published', bookId: id, cleanupPending: false });
+  const entries = await repository().listContents(id);
+  expect(entries.map((e) => e.title)).toEqual(['The Spare Key', 'Under the Pier', 'From the Tide Book']);
+  expect(entries[2]!.role).toBe('auxiliary');
+  const chapter = (await repository().getChapter(entries[1]!.id))!;
+  const heading = 'The lost property office';
+  const blockId = chapter.blockIds.find((block) => chapter.html.includes(`id="${block}" data-block="true">${heading}`));
+  expect(blockId).toBeDefined();
+  const locator = { chapterId: chapter.id, contentHash: chapter.contentHash, blockId: blockId!,
+    progression: 0.4, offset: 0, expandedSpoilers: [] };
+  await repository().saveLocator(locator);
+  await repository().setEntryRead(id, 'spine:0', true);
+  const current = async (bookId: string) => ({ bookId, packageId: (await repository().getStory(bookId))!.packageId! });
+  const first = await current(id);
+  expect(await importer.selectAndImport()).toEqual({ status: 'duplicate', bookId: id, cleanupPending: false });
+  expect(await current(id)).toEqual(first);
+  writeFileSync(disk('picked.epub'), repack);
+  expect(await importer.manage(first, 'select-original')).toMatchObject({ status: 'failed', reason: 'different' });
+  expect(await importer.selectAndImport()).toMatchObject({ status: 'published', bookId: other });
+  expect(await repository().getStory(other)).toMatchObject({ title: 'Low Water', downloaded: 3, unread: 3 });
+  expect((await repository().getChapter(epubChapterId(other, 1)))!.html).toBe(chapter.html);
+  expect(await repository().getContinueReading(other)).toBeNull();
+  expect(await importer.manage(await current(other), 'remove-story')).toEqual({ status: 'removed', cleanupPending: false });
+  expect(hash(readFileSync(disk('picked.epub')))).toBe(hash(repack));
+  unlinkSync(disk('picked.epub'));
+  expect(await importer.manage(first, 'remove-copy')).toMatchObject({ status: 'published' });
+  reopen();
+  expect(await importer.manage(await current(id), 'restore-copy')).toMatchObject({ status: 'published' });
+  reopen();
+  expect(await repository().getStory(other)).toBeNull();
+  expect(await repository().getStory(id)).toMatchObject({ title: 'Low Water', downloaded: 3, unread: 2 });
+  expect(await repository().getLocator(chapter.id)).toEqual(locator);
+  expect(await repository().getContinueReading()).toMatchObject({ storyId: id, chapterId: chapter.id });
+  const local = hostFiles(root);
+  const renderer = createLocalContentFiles(local, async (data) => hash(data), async () => {
+    throw Error('An EPUB must render its own images.');
+  }, randomUUID);
+  for (const e of [entries[0]!, entries[2]!]) {
+    const page = (await repository().getChapter(e.id))!;
+    const dir = await renderer.render(page, null, { theme: 'paper', fontSize: 20 }, randomUUID(), null,
+      await repository().listChapterImages(e.id));
+    expect(hash(readFileSync(disk(dir + '/source-image-0.png')))).toBe(hash(readFileSync('assets/harbor.png')));
+  }
+}, 30000);
+
+test('iPhone kit can cancel mid-book, recover once after interrupted cleanup, then publish all 300 watches', async () => {
+  const bytes = harborLog(), id = epubBookId(hash(bytes));
+  expect(editionLabel(id)).toBe('Edition 2400047C');
+  writeFileSync(disk('picked.epub'), bytes);
+  const abort = new AbortController(), remove = files.removeFile;
+  files.removeFile = () => { throw Error('simulate interrupted cleanup'); };
+  const cancelled = await importer.selectAndImport(abort.signal, (p) => {
+    if (p.phase === 'validate' && p.chapters === 25) abort.abort();
+  });
+  expect(cancelled).toMatchObject({ status: 'cancelled', cleanupPending: true });
+  files.removeFile = remove;
+  reopen();
+  expect(await repository().getStory(id)).toBeNull();
+  expect(await importer.recover()).toEqual({ removed: 1, pending: false });
+  expect(await importer.recover()).toEqual({ removed: 0, pending: false });
+  await clean();
+  expect(await importer.selectAndImport()).toEqual({ status: 'published', bookId: id, cleanupPending: false });
+  reopen();
+  expect(await repository().getStory(id)).toMatchObject({ title: 'Harbor Log', total: 300, downloaded: 300 });
+  const rows = await repository().listContents(id);
+  expect(rows.map((r) => r.title)).toEqual(Array.from({ length: 300 }, (_, i) => 'Watch ' + String(i + 1).padStart(3, '0')));
+  expect(await host.db.getAllAsync('PRAGMA foreign_key_check')).toEqual([]);
+}, 150000);
