@@ -40,6 +40,8 @@ The online Expo dependency check, all 21 Expo Doctor checks and the public and i
 
 ## Remaining M2 work
 
+[M2.2](M2_2_iPhone_Backup_Export.md) implements the first step for export to a chosen iPhone Files folder. Device verification and restore remain separate.
+
 1. Connect the primitives to iPhone storage and Files. Pause acquisition, settle reader writes and block new mutations while capturing a snapshot. Preflight disk space, respect backgrounding and cancellation, and verify a completed temporary file before offering it for sharing.
 2. Offer a read-only restore preview with counts and clear replacement warnings. Preserve the current database and documents through explicit confirmation, an interruption-safe switch, reopening and verification. Recover the previous Library if any step fails. Rebind the cached connection and repository handles together.
 3. Exercise portability, storage pressure, collision handling and interrupted recovery with synthetic data first. Verify standalone offline launches on an iPhone before recording device acceptance. Keep changed-package reconciliation, additional origins and public distribution separate.

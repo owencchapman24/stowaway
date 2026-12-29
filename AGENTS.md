@@ -1,6 +1,6 @@
 # Stowaway
 
-**Current work is [M2.1 backup and isolated restore](docs/M2_1_Library_Backup.md)** from M1b.4 merge `915bb16`. Preserve the shared v7 writer, stored chapter identities, retained packages and S2A isolation. A backup has no authority to change source policy. Never copy an open SQLite database as a standalone file or restore into existing storage. This slice has no live switch, native build or Files UI. Use synthetic data for all tests.
+**Current work is [M2.2 iPhone backup export](docs/M2_2_iPhone_Backup_Export.md)** from [M2.1](docs/M2_1_Library_Backup.md) merge `635693a`. Only internal personal iOS may export. Keep the privacy notice, serialized v7 snapshot, reader settlement, retained packages, stored identities, S2A isolation and checked file readback. Never overwrite or clean up a provider file. Backups cannot grant source permissions. Never copy an open SQLite database as a standalone file or restore into existing storage. Use synthetic data for tests. Live replacement, native builds and physical acceptance remain separate.
 
 **M1b.4 passed all three guided iPhone rounds**, as reported by Owen. See the [physical evidence and limits](docs/M1b4_iPhone_Acceptance.md#evidence-record). The authorized internal build used M1b.3 merge `fce2574` and the existing signing setup. There was no pre-upgrade baseline. Keep host tests, diagnostics and user-reported iPhone observations separate. Further native builds, staging, commits, pushes and PRs require separate scope.
 

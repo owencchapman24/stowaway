@@ -13,6 +13,7 @@ import { AppearanceSheet, ReaderBottomBar, ReaderTopBar } from '../ui/reader-chr
 import { PositionSession, parseMessage } from '../reader/position';
 import { allowReaderNavigation } from '../reader/navigation';
 import { ReadEndSession, type ReadCompletion } from './read-state';
+import { beginLibraryWork } from '../importing/ownership';
 
 interface ReaderModel {
   chapter: Chapter;
@@ -63,9 +64,12 @@ export function ChapterReader({ chapterId, repository, preferences, changePrefer
 
   useEffect(() => {
     alive.current = true;
+    // S2A has its own database and no normal Read completion.
+    const release = readCompletion && beginLibraryWork();
     let active = true;
     let loaded: ReaderModel | null = null;
-    repository.getChapter(chapterId).then(async (chapter) => {
+    const loading = release === null ? Promise.resolve(null) : repository.getChapter(chapterId);
+    loading.then(async (chapter) => {
       if (!chapter) throw new Error('Chapter is not downloaded.');
       const [locator, list, assetPath, images, location] = await Promise.all([repository.getLocator(chapterId),
         repository.listChapters(chapter.storyId), repository.getChapterAssetPath(chapterId), repository.listChapterImages(chapterId), repository.getReaderPosition(chapterId)]);
@@ -86,7 +90,10 @@ export function ChapterReader({ chapterId, repository, preferences, changePrefer
       setModel(loaded);
       // Only an already accepted intent can be retried here; loading never requests Read.
       void readEnd?.flush().catch(readError);
-    }).catch(() => { if (active) setError('Could not open this local chapter. Your stored text has not been reset.'); });
+    }).catch(() => {
+      if (active) setError(release === null ? 'A Library backup is in progress. Retry when it finishes.'
+        : 'Could not open this local chapter. Your stored text has not been reset.');
+    });
     return () => {
       active = false;
       alive.current = false;
@@ -94,7 +101,8 @@ export function ChapterReader({ chapterId, repository, preferences, changePrefer
       flushAcknowledgement.current?.();
       flushAcknowledgement.current = null;
       pendingHandoff.current?.finish(new Error('Reader closed before handoff.'));
-      loaded?.positions.dispose();
+      const finalSave = loaded?.positions.dispose();
+      if (release) void Promise.allSettled([finalSave, readCompletion?.pendingSave]).then(release);
       try { if (!retainRenderFiles && loaded?.file.directory.exists) loaded.file.directory.delete(); }
       catch { /* Disposable render files may be left until the next app-data cleanup. */ }
     };

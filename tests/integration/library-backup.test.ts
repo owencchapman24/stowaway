@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync,
   rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { createBackupExport, type ExportPhase } from '../../src/backup/export';
+import { acquireStory, beginLibraryWork, isStoryBusy, withLocalStoryWrite } from '../../src/importing/ownership';
 import { tmpdir } from 'node:os';
 import { exportLibraryBackup, stageLibraryBackup } from '../../src/backup/library';
 import { bounds, type BackupSource } from '../../src/backup/stream';
@@ -166,6 +168,78 @@ test('round-trips a WAL library and only its durable files into an independent, 
   expect(await repo.getPreferences()).toEqual(await live.repo.getPreferences());
   expect(await repo.getAppStyle()).toBe('classic');
 }, 30000);
+
+test('Files export releases the Library before picking and the verified copy restores the original snapshot', async () => {
+  await importBook();
+  await live.repo.saveAppStyle('classic');
+  await live.repo.commitInitialManifest(story, manifest('101'));
+  const content = await prepareContent('<p>' + '🏮'.repeat(40000) + '</p>', digest);
+  await live.repo.commitDownloadedChapter(story.id, '101', content);
+  const snapshot = await exportBytes(), phases: ExportPhase[] = [];
+  const name = 'test.stowaway', saved = join(root, name), temp = 'private.stowaway';
+  const signal = new AbortController().signal;
+  const service = createBackupExport({
+    allowed: () => true, foreground: () => true, available: () => 2 ** 30, cleanup: () => true,
+    library: async () => ({ db: live.db, open: live.files.open }),
+    temporary: () => ({
+      name, create: () => live.files.create(temp), open: () => live.open(join(live.local.root, temp)),
+      async choose() {
+        expect(handles).toBe(0);
+        expect(isStoryBusy(story.id)).toBe(false);
+        expect(service.cleanup()).toBe(false);
+        expect((await service.run(signal, jest.fn())).status).toBe('busy');
+        await live.repo.saveAppStyle('stowaway');
+        await live.repo.setEntryRead(story.id, '101', true);
+        return async () => {
+          writeFileSync(saved, await live.local.read(temp), { flag: 'wx' });
+          return live.open(saved);
+        };
+      },
+      discard: () => live.files.removeFile(temp),
+    }),
+  });
+  const result = await service.run(signal, (phase) => {
+    phases.push(phase);
+    if (phase === 'writing') expect(isStoryBusy(story.id)).toBe(true);
+  });
+  expect(phases).toEqual(['planning', 'writing', 'checking', 'choosing', 'confirming', 'copying', 'verifying']);
+  expect(result).toEqual({ status: 'saved', bytes: snapshot.length, name, cleanupPending: false });
+  expect(live.local.exists(temp)).toBe(false);
+  expect(readFileSync(saved)).toEqual(snapshot);
+  const stage = library('restored'), stream = live.open(saved);
+  try { await stageLibraryBackup(stream, async () => stage); } finally { stream.close(); }
+  expect(await stage.repo.getAppStyle()).toBe('classic');
+  expect(await live.repo.getAppStyle()).toBe('stowaway');
+  expect(await stage.repo.getStory(story.id)).toMatchObject({ unread: 1 });
+  expect(await live.repo.getStory(story.id)).toMatchObject({ unread: 0 });
+  expect(await stage.repo.getLocator(section)).toEqual(await live.repo.getLocator(section));
+}, 30000);
+
+test('export and existing Library operations exclude one another through settlement, including the EPUB picker', async () => {
+  const db = live.db, created = jest.fn(() => { throw Error('unexpected write'); });
+  const service = createBackupExport({
+    allowed: () => true, foreground: () => true, cleanup: () => true,
+    library: async () => ({ db, open: live.files.open }), available: () => 0, temporary: created,
+  });
+  const run = () => service.run(new AbortController().signal, jest.fn());
+  const busy = async () => expect(await run()).toMatchObject({ status: 'busy' });
+  for (const start of [() => acquireStory(story.id), beginLibraryWork]) {
+    const release = start()!;
+    try { await busy(); } finally { release(); }
+  }
+  await withLocalStoryWrite(story.id, busy);
+  live.files.pick = async () => { await busy(); return null; };
+  expect(await live.importer.selectAndImport()).toMatchObject({ status: 'cancelled' });
+  const attempt = run();
+  expect(() => acquireStory(id)).toThrow();
+  expect(beginLibraryWork()).toBeNull();
+  await expect(live.repo.setEntryRead(id, 'spine:1', true)).rejects.toMatchObject({ code: 'busy' });
+  expect(await live.importer.selectAndImport()).toMatchObject({ status: 'busy' });
+  expect(await live.importer.recover()).toEqual({ removed: 0, pending: true });
+  expect(await attempt).toMatchObject({ status: 'space' });
+  expect(created).not.toHaveBeenCalled();
+  expect(isStoryBusy(id)).toBe(false);
+});
 
 test('the iPhone kit keeps separate progress for matching titles and all 300 watches after restore', async () => {
   await importBook();

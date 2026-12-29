@@ -1,10 +1,11 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, router } from 'expo-router';
-import { FlatList, View } from 'react-native';
+import { FlatList, Platform, View } from 'react-native';
 import type { AppStyle, ContinueReadingTarget, StorySummary } from '../domain/types';
 import { isStoryBusy, subscribeStoryOperations, subscribeStorySettled } from '../importing/ownership';
 import { useStorage } from '../storage/context';
 import { AppStyleSheet } from '../ui/appearance-modal';
+import { BackupSheet } from '../ui/backup-sheet';
 import { diagnosticAllowed } from '../epub-spike/policy';
 import { BUILD_AUDIENCE } from '../config/build-audience';
 import { EPUB_ORIGIN, sourceEligibility } from '../sources/registry';
@@ -14,6 +15,9 @@ export default function Library() {
   const filesAllowed = sourceEligibility(EPUB_ORIGIN, 'import-file', BUILD_AUDIENCE).status === 'allowed';
   const { repository, imageWarning, appStyle = 'stowaway', changeAppStyle } = useStorage();
   const [appearance, setAppearance] = useState(false);
+  const [backup, setBackup] = useState(false);
+  const backupOpen = useRef(false);
+  const allowBackup = Platform.OS === 'ios' && BUILD_AUDIENCE === 'internal-personal';
   const [styleSaving, setStyleSaving] = useState(false);
   const [styleError, setStyleError] = useState<string | null>(null);
   const styleWrite = useRef(false);
@@ -41,27 +45,34 @@ export default function Library() {
     return () => { active = false; focused.current = false; unsubscribe(); };
   }, [repository]));
   async function selectStyle(value: AppStyle) {
-    if (styleWrite.current) return;
+    if (styleWrite.current || backupOpen.current) return;
     styleWrite.current = true; setStyleSaving(true); setStyleError(null);
     try { await changeAppStyle(value); }
     catch { setStyleError('Could not confirm App Style. Please retry or reopen Stowaway.'); }
     finally { styleWrite.current = false; setStyleSaving(false); }
   }
-  return <AppScreen><View style={{ flex: 1 }} accessibilityElementsHidden={appearance} importantForAccessibility={appearance ? 'no-hide-descendants' : 'auto'}><FlatList data={stories} keyExtractor={(story) => story.id}
+  function showBackup() {
+    if (!allowBackup || !focused.current || refreshing.current || styleWrite.current || appearance || !loaded || error) return;
+    backupOpen.current = true;
+    setBackup(true);
+  }
+  return <AppScreen><View style={{ flex: 1 }} pointerEvents={backup ? 'none' : 'auto'} accessibilityElementsHidden={appearance || backup} importantForAccessibility={appearance || backup ? 'no-hide-descendants' : 'auto'}><FlatList data={stories} keyExtractor={(story) => story.id}
     contentContainerStyle={uiStyles.content} ListHeaderComponent={<View style={uiStyles.section}>
-      <ScreenHeader title="Stowaway" large action={<Button label="Add Story" text={filesAllowed ? '＋ Add' : '＋'} variant="tertiary" onPress={() => router.push('/add-story')} />} />
+      <ScreenHeader title="Stowaway" large action={<Button label="Add Story" text={filesAllowed ? '＋ Add' : '＋'} variant="tertiary" onPress={() => { if (!backupOpen.current) router.push('/add-story'); }} />} />
       {imageWarning && <InlineBanner tone="warning" message={imageWarning} />}
       {error && <InlineBanner tone="error" message={error} />}
       {target && <View><SectionHeader>Continue Reading</SectionHeader><ContinueReadingCard target={target} disabled={targetBusy || refreshPending}
-        onPress={() => { if (focused.current && !refreshing.current && !isStoryBusy(target.storyId) && targetRef.current?.chapterId === target.chapterId) router.push({ pathname: '/reader', params: { chapter: target.chapterId } }); }} /></View>}
+        onPress={() => { if (!backupOpen.current && focused.current && !refreshing.current && !isStoryBusy(target.storyId) && targetRef.current?.chapterId === target.chapterId) router.push({ pathname: '/reader', params: { chapter: target.chapterId } }); }} /></View>}
       {stories.length > 0 && <SectionHeader>Library</SectionHeader>}
     </View>} renderItem={({ item }) => <StoryRow story={item}
-      onPress={() => router.push({ pathname: '/story', params: { story: item.id } })} />}
+      onPress={() => { if (!backupOpen.current) router.push({ pathname: '/story', params: { story: item.id } }); }} />}
     ListEmptyComponent={!loaded ? <LoadingState text="Opening your library…" /> : !error ? <View style={uiStyles.section}>
       <SectionHeader>No stories yet</SectionHeader><AppText>{filesAllowed ? 'Import an EPUB from Files or paste a public SpaceBattles thread URL.' : 'Paste a public SpaceBattles thread URL to build your offline library.'}</AppText>
-      <Button label="Add your first story" text="Add Story" variant="primary" onPress={() => router.push('/add-story')} />
+      <Button label="Add your first story" text="Add Story" variant="primary" onPress={() => { if (!backupOpen.current) router.push('/add-story'); }} />
     </View> : null} ListFooterComponent={<View style={{ marginTop: 32, gap: 24 }}>
-      <Button label="App Style" text={'App Style · ' + (appStyle === 'classic' ? 'Classic' : 'Stowaway')} variant="tertiary" quiet onPress={() => setAppearance(true)} />
+      {allowBackup && <Button label="Back Up Library" text="Back Up Library" variant="secondary"
+        disabled={!loaded || !!error || refreshPending || styleSaving} onPress={showBackup} />}
+      <Button label="App Style" text={'App Style · ' + (appStyle === 'classic' ? 'Classic' : 'Stowaway')} variant="tertiary" quiet onPress={() => { if (!backupOpen.current) setAppearance(true); }} />
       {diagnosticAllowed() && <Button label="Open EPUB feasibility diagnostic" text="EPUB feasibility diagnostic" variant="tertiary" onPress={() => router.push('./epub-diagnostic')} />}
       {__DEV__ && <View>
       <SectionHeader>Development diagnostics</SectionHeader>
@@ -69,5 +80,6 @@ export default function Library() {
       <Button label="Open S2A recovery diagnostic" text="S2A recovery diagnostic (dev only)" variant="tertiary" onPress={() => router.push('/s2a')} />
     </View>}</View>} /></View>
     <AppStyleSheet visible={appearance} value={appStyle} saving={styleSaving} error={styleError} onChange={(value) => { void selectStyle(value); }} onClose={() => setAppearance(false)} />
+    {allowBackup && backup && <BackupSheet onClose={() => { backupOpen.current = false; setBackup(false); }} />}
   </AppScreen>;
 }

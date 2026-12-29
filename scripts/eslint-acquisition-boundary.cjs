@@ -14,6 +14,9 @@ const protectedModules = new Set([
   'sources/spacebattles/request',
   'storage/management-native',
   'storage/native-library',
+  'backup/native',
+  'backup/export',
+  'backup/library',
 ]);
 
 function staticString(node) {
