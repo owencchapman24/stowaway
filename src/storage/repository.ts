@@ -3,7 +3,7 @@ import { normalizePreferences } from '../domain/preferences';
 import { chapterId, storyId } from '../domain/identity';
 import { prepareContent } from '../content/sanitize';
 import { fixtureStory } from '../fixtures/story';
-import { type SqlDatabase, serializeWrites } from './database';
+import { type SqlConnection, type SqlDatabase, serializeWrites } from './database';
 import { documentUrl, threadFromUrl } from '../sources/spacebattles/url';
 import { createImageRepository, insertImageSlots } from '../images/repository';
 import type { ImageSlot } from '../images/types';
@@ -50,10 +50,27 @@ interface LocatorRow {
 /** Optional diagnostic boundary; exceptions are handled by the real transaction. */
 export type WriteBoundary = (phase: 'before-write' | 'after-html-write' | 'before-commit') => Promise<void>;
 
+// Historical databases (including the v1 diagnostic) have no explicit manifest IDs.
+async function hasManifestIds(db: SqlConnection) {
+  return (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version === 7;
+}
+
 export function createRepository(db: SqlDatabase) {
   const write = serializeWrites(db);
+  // Reserve known owners synchronously so a later import cannot overtake a
+  // reader save. A hint never authorizes a write: both queries verify story_id.
+  function ownerHint(id: string) {
+    return /^((?:spacebattles|fixture):thread:[1-9]\d*):post:[1-9]\d*$/.exec(id)?.[1] ??
+      /^(epub:sha256:[0-9a-f]{64}):spine:(?:0|[1-9]\d*)$/.exec(id)?.[1];
+  }
+  // Historical opaque chapter IDs need the actual database mapping.
+  async function chapterOwner(id: string, error: string) {
+    const row = await db.getFirstAsync<{ story_id: string }>('SELECT story_id FROM chapters WHERE id = ?', id);
+    if (!row) throw new Error(error);
+    return row.story_id;
+  }
   // Historical migration checks can still inspect v3/v4. No completion history
-  // exists there; normal startup migrates to v6 before exposing read-state writes.
+  // exists there; normal startup migrates to v7 before exposing read-state writes.
   async function readColumn() {
     const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
     return (version?.user_version ?? 0) >= 5 ? 'e.is_read' : '0';
@@ -64,7 +81,8 @@ export function createRepository(db: SqlDatabase) {
     COUNT(e.post_id) AS total, COUNT(c.id) AS downloaded,
     COALESCE(SUM(e.post_id IS NOT NULL AND ${read} = 0), 0) AS unread FROM stories s
     LEFT JOIN threadmark_entries e ON e.story_id = s.id AND e.currently_listed = 1
-    LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id AND (${available})`;
+    LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id AND (${available})
+    WHERE s.source IN ('fixture', 'spacebattles')`;
   return {
     ...createManagementRepository(db, write),
     ...createImageRepository(db, write),
@@ -72,15 +90,15 @@ export function createRepository(db: SqlDatabase) {
       return db.getAllAsync(`${storySelect(await readColumn(), await availableBody(db))} GROUP BY s.id ORDER BY s.title, s.id`);
     },
     async getStory(id: string): Promise<StorySummary | null> {
-      return db.getFirstAsync(`${storySelect(await readColumn(), await availableBody(db))} WHERE s.id = ? GROUP BY s.id`, id);
+      return db.getFirstAsync(`${storySelect(await readColumn(), await availableBody(db))} AND s.id = ? GROUP BY s.id`, id);
     },
     async listContents(id: string): Promise<StoryContentsEntry[]> {
       const rows = await db.getAllAsync<Omit<StoryContentsEntry, 'downloaded' | 'isRead'> & { downloaded: number; isRead: number }>(
-        `SELECT s.id || ':post:' || e.post_id AS id, e.post_id AS postId, e.title, e.position,
+        `SELECT ${await hasManifestIds(db) ? 'e.chapter_id' : "s.id || ':post:' || e.post_id"} AS id, e.post_id AS postId, e.title, e.position,
           e.source_url AS sourceUrl, c.id IS NOT NULL AS downloaded, ${await readColumn()} AS isRead
          FROM threadmark_entries e JOIN stories s ON s.id = e.story_id
          LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id AND (${await availableBody(db)})
-         WHERE e.story_id = ? AND e.currently_listed = 1 ORDER BY e.position`, id);
+         WHERE e.story_id = ? AND s.source IN ('fixture', 'spacebattles') AND e.currently_listed = 1 ORDER BY e.position`, id);
       return rows.map((row) => ({ ...row, downloaded: Boolean(row.downloaded), isRead: Boolean(row.isRead) }));
     },
     async listSavedUnlisted(id: string): Promise<StoryContentsEntry[]> {
@@ -101,10 +119,11 @@ export function createRepository(db: SqlDatabase) {
       }));
     },
     async markChapterRead(id: string): Promise<void> {
-      await withLocalStoryWrite(id.split(':post:')[0]!, () => write(async (tx) => {
+      const owner = ownerHint(id) ?? await chapterOwner(id, 'Read state requires a downloaded chapter with a stored manifest entry.');
+      await withLocalStoryWrite(owner, () => write(async (tx) => {
         const entry = await tx.getFirstAsync<{ story_id: string; post_id: string }>(`SELECT e.story_id, e.post_id
           FROM chapters c JOIN threadmark_entries e ON e.story_id = c.story_id AND e.post_id = c.post_id
-          WHERE c.id = ? AND (${await availableBody(tx)})`, id);
+          WHERE c.id = ? AND c.story_id = ? AND (${await availableBody(tx)})`, id, owner);
         if (!entry) throw new Error('Read state requires a downloaded chapter with a stored manifest entry.');
         await tx.runAsync('UPDATE threadmark_entries SET is_read = 1 WHERE story_id = ? AND post_id = ? AND is_read = 0',
           entry.story_id, entry.post_id);
@@ -143,6 +162,7 @@ export function createRepository(db: SqlDatabase) {
           renamed: 0, orderChanged: oldCommon.some((post, index) => post !== newCommon[index]),
           metadataChanged: story.title !== stored.title || author !== stored.author || story.sourceUrl !== stored.sourceUrl || story.categoryId !== stored.categoryId,
           total: manifest.entries.length, downloaded: 0, pending: 0 };
+        const explicit = await hasManifestIds(tx);
         // Temporarily unlist inside the transaction so swaps/insertions never collide
         // with current positions. Retained rows keep their last nonnegative position.
         await tx.runAsync('UPDATE threadmark_entries SET currently_listed = 0 WHERE story_id = ?', id);
@@ -154,10 +174,10 @@ export function createRepository(db: SqlDatabase) {
             if (!prior.currently_listed) result.reactivated++;
             if (prior.title !== entry.title) result.renamed++;
           }
-          await tx.runAsync(`INSERT INTO threadmark_entries(story_id, post_id, title, position, source_url, currently_listed)
-            VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(story_id, post_id) DO UPDATE SET
+          await tx.runAsync(`INSERT INTO threadmark_entries(story_id, post_id, title, position, source_url, currently_listed${explicit ? ', chapter_id' : ''})
+            VALUES (?, ?, ?, ?, ?, 1${explicit ? ', ?' : ''}) ON CONFLICT(story_id, post_id) DO UPDATE SET
             title = excluded.title, position = excluded.position, source_url = excluded.source_url, currently_listed = 1`,
-          id, entry.postId, entry.title, position, entry.url);
+          id, entry.postId, entry.title, position, entry.url, ...(explicit ? [chapterId(id, entry.postId)] : []));
           await tx.runAsync(`UPDATE chapters SET title = ?, position = ? WHERE story_id = ? AND post_id = ?
             AND (title != ? OR position != ?)`, entry.title, position, id, entry.postId, entry.title, position);
         }
@@ -183,10 +203,12 @@ export function createRepository(db: SqlDatabase) {
         await tx.runAsync(`INSERT INTO stories(id, source, thread_id, title, author, source_url, primary_category_id)
           VALUES (?, ?, ?, ?, ?, ?, ?)`, story.id, story.source, story.threadId, story.title,
           story.author ?? '', story.sourceUrl, story.categoryId);
+        const explicit = await hasManifestIds(tx);
         for (const [position, entry] of manifest.entries.entries()) {
           checkCancelled();
-          await tx.runAsync(`INSERT INTO threadmark_entries(story_id, post_id, title, position, source_url)
-            VALUES (?, ?, ?, ?, ?)`, story.id, entry.postId, entry.title, position, entry.url);
+          await tx.runAsync(`INSERT INTO threadmark_entries(story_id, post_id, title, position, source_url${explicit ? ', chapter_id' : ''})
+            VALUES (?, ?, ?, ?, ?${explicit ? ', ?' : ''})`, story.id, entry.postId, entry.title, position, entry.url,
+          ...(explicit ? [chapterId(story.id, entry.postId)] : []));
         }
         checkCancelled();
       }, checkCancelled);
@@ -197,33 +219,39 @@ export function createRepository(db: SqlDatabase) {
       const checkCancelled = () => { if (signal?.aborted) throw new Error('Chapter commit cancelled.'); };
       await write(async (tx) => {
         checkCancelled();
-        const entry = await tx.getFirstAsync<{ title: string; position: number }>(
-          'SELECT title, position FROM threadmark_entries WHERE story_id = ? AND post_id = ? AND currently_listed = 1', story, postId);
+        const entry = await tx.getFirstAsync<{ title: string; position: number; chapter_id: string | null }>(
+          `SELECT e.title, e.position, ${await hasManifestIds(tx) ? 'e.chapter_id' : 'NULL'} AS chapter_id
+           FROM threadmark_entries e JOIN stories s ON s.id = e.story_id
+           WHERE e.story_id = ? AND e.post_id = ? AND e.currently_listed = 1 AND s.source = 'spacebattles'`, story, postId);
         if (!entry) throw new Error('Chapter has no committed manifest entry.');
+        const bodyId = entry.chapter_id ?? chapterId(story, postId);
         const availability = await availableBody(tx, 'chapters');
-        if (await tx.getFirstAsync(`SELECT id FROM chapters WHERE id = ? AND (${availability})`, chapterId(story, postId))) return;
+        const shell = await tx.getFirstAsync<{ story_id: string; post_id: string; available: number }>(
+          `SELECT story_id, post_id, (${availability}) AS available FROM chapters WHERE id = ?`, bodyId);
+        if (shell && (shell.story_id !== story || shell.post_id !== postId)) throw new Error('Chapter owner mismatch.');
+        if (shell?.available) return;
         checkCancelled();
         // v6 can repopulate a retained shell without replacing its identity or locator.
-        const shell = await tx.getFirstAsync('SELECT id FROM chapters WHERE id = ?', chapterId(story, postId));
         if (shell) {
           await tx.runAsync(`UPDATE chapters SET title = ?, position = ?, html = ?, content_hash = ?,
             sanitizer_version = ?, block_ids = ?, links = ?, body_available = 1, image_discovery = 'unknown' WHERE id = ?`,
           entry.title, entry.position, content.html, content.contentHash, content.sanitizerVersion,
-          JSON.stringify(content.blockIds), JSON.stringify(content.links), chapterId(story, postId));
+          JSON.stringify(content.blockIds), JSON.stringify(content.links), bodyId);
         } else {
           await tx.runAsync(`INSERT INTO chapters(id, story_id, post_id, title, position, html,
-            content_hash, sanitizer_version, block_ids, links) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT DO NOTHING`, chapterId(story, postId), story, postId, entry.title, entry.position,
+            content_hash, sanitizer_version, block_ids, links) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          bodyId, story, postId, entry.title, entry.position,
           content.html, content.contentHash, content.sanitizerVersion, JSON.stringify(content.blockIds), JSON.stringify(content.links));
         }
-        if (images) await insertImageSlots(tx, chapterId(story, postId), content, images, signal);
+        if (images) await insertImageSlots(tx, bodyId, content, images, signal);
         checkCancelled();
       }, checkCancelled);
     },
     async replaceChapterContent(id: string, content: Pick<Chapter, 'html' | 'contentHash' | 'sanitizerVersion' | 'blockIds' | 'links'>,
       boundary?: WriteBoundary): Promise<void> {
       await write(async (tx) => {
-        if (!await tx.getFirstAsync(`SELECT id FROM chapters WHERE id = ? AND (${await availableBody(tx, 'chapters')})`, id)) throw new Error('Unknown chapter.');
+        if (!await tx.getFirstAsync(`SELECT id FROM chapters WHERE id = ? AND story_id IN
+          (SELECT id FROM stories WHERE source IN ('fixture','spacebattles')) AND (${await availableBody(tx, 'chapters')})`, id)) throw new Error('Unknown chapter.');
         await boundary?.('before-write');
         await tx.runAsync('UPDATE chapters SET html = ?, content_hash = ? WHERE id = ?', content.html, content.contentHash, id);
         await boundary?.('after-html-write');
@@ -255,9 +283,11 @@ export function createRepository(db: SqlDatabase) {
         const version = await tx.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
         if ((version?.user_version ?? 0) >= 4) await tx.runAsync("UPDATE chapters SET image_discovery = 'fixture' WHERE story_id = ?", fixture.id);
         if ((version?.user_version ?? 0) >= 2) {
+          const explicit = version?.user_version === 7;
           for (const chapter of fixture.chapters) await tx.runAsync(`INSERT INTO threadmark_entries(
-            story_id, post_id, title, position, source_url) VALUES (?, ?, ?, ?, '') ON CONFLICT DO NOTHING`,
-          fixture.id, chapter.postId, chapter.title, chapter.position);
+            story_id, post_id, title, position, source_url${explicit ? ', chapter_id' : ''})
+            VALUES (?, ?, ?, ?, ''${explicit ? ', ?' : ''}) ON CONFLICT(story_id, post_id) DO NOTHING`,
+          fixture.id, chapter.postId, chapter.title, chapter.position, ...(explicit ? [chapter.id] : []));
         }
         if (asset.relativePath) {
           await tx.runAsync('INSERT INTO assets(id, relative_path, byte_length) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET relative_path = excluded.relative_path, byte_length = excluded.byte_length',
@@ -270,6 +300,7 @@ export function createRepository(db: SqlDatabase) {
       if ((version?.user_version ?? 0) >= 3) {
         return db.getAllAsync(`SELECT c.id, e.title, e.position FROM chapters c JOIN threadmark_entries e
           ON e.story_id = c.story_id AND e.post_id = c.post_id WHERE e.currently_listed = 1 AND (${await availableBody(db)})
+          AND c.story_id IN (SELECT id FROM stories WHERE source IN ('fixture','spacebattles'))
           ${story ? 'AND c.story_id = ?' : ''} ORDER BY e.position, c.id`, ...(story ? [story] : []));
       }
       // S2A's deliberately isolated v1 has no manifest table.
@@ -277,7 +308,8 @@ export function createRepository(db: SqlDatabase) {
         : db.getAllAsync('SELECT id, title, position FROM chapters ORDER BY position, id');
     },
     async getChapter(id: string): Promise<Chapter | null> {
-      const row = await db.getFirstAsync<ChapterRow>(`SELECT * FROM chapters WHERE id = ? AND (${await availableBody(db, 'chapters')})`, id);
+      const row = await db.getFirstAsync<ChapterRow>(`SELECT * FROM chapters WHERE id = ? AND story_id IN
+        (SELECT id FROM stories WHERE source IN ('fixture','spacebattles')) AND (${await availableBody(db, 'chapters')})`, id);
       return row && { id: row.id, storyId: row.story_id, title: row.title, position: row.position,
         html: row.html, contentHash: row.content_hash, sanitizerVersion: row.sanitizer_version,
         blockIds: JSON.parse(row.block_ids), links: JSON.parse(row.links) };
@@ -293,7 +325,7 @@ export function createRepository(db: SqlDatabase) {
           e.currently_listed AS currentlyListed FROM reading_positions p
           JOIN chapters c ON c.id = p.chapter_id JOIN stories s ON s.id = c.story_id
           JOIN threadmark_entries e ON e.story_id = c.story_id AND e.post_id = c.post_id
-          WHERE (${await availableBody(db)}) ${story ? 'AND s.id = ?' : ''}
+          WHERE s.source IN ('fixture', 'spacebattles') AND (${await availableBody(db)}) ${story ? 'AND s.id = ?' : ''}
           ORDER BY p.updated_at DESC, c.id LIMIT 1`, ...(story ? [story] : []));
       return row ? { ...row, currentlyListed: Boolean(row.currentlyListed) } : null;
     },
@@ -308,14 +340,15 @@ export function createRepository(db: SqlDatabase) {
     },
     async getLastChapter(): Promise<string | null> {
       const row = await db.getFirstAsync<{ chapter_id: string }>(`SELECT p.chapter_id FROM reading_positions p
-        JOIN chapters c ON c.id = p.chapter_id WHERE (${await availableBody(db)}) ORDER BY p.updated_at DESC LIMIT 1`);
+        JOIN chapters c ON c.id = p.chapter_id JOIN stories s ON s.id = c.story_id WHERE s.source IN ('fixture', 'spacebattles') AND (${await availableBody(db)}) ORDER BY p.updated_at DESC LIMIT 1`);
       return row?.chapter_id ?? null;
     },
     async saveLocator(locator: Locator): Promise<void> {
-      await withLocalStoryWrite(locator.chapterId.split(':post:')[0]!, () => write(async (tx) => {
+      const owner = ownerHint(locator.chapterId) ?? await chapterOwner(locator.chapterId, 'Invalid or stale reading locator.');
+      await withLocalStoryWrite(owner, () => write(async (tx) => {
         // Stale callbacks must never persist against another content version.
         const chapter = await tx.getFirstAsync<{ content_hash: string; block_ids: string }>(
-          `SELECT content_hash, block_ids FROM chapters WHERE id = ? AND (${await availableBody(tx, 'chapters')})`, locator.chapterId);
+          `SELECT content_hash, block_ids FROM chapters WHERE id = ? AND story_id = ? AND (${await availableBody(tx, 'chapters')})`, locator.chapterId, owner);
         const blockIds: string[] = chapter ? JSON.parse(chapter.block_ids) : [];
         if (!chapter || chapter.content_hash !== locator.contentHash || !blockIds.includes(locator.blockId) ||
           !Number.isFinite(locator.offset) || locator.offset < 0 || !Number.isFinite(locator.progression) ||

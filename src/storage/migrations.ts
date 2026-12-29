@@ -1,7 +1,8 @@
 import { exclusiveTransaction, type SqlDatabase } from './database';
 
-// S2A deliberately keeps its existing diagnostic schema; normal storage uses v6.
-export async function migrate(db: SqlDatabase, supportedVersion = 6): Promise<void> {
+// S2A deliberately requests v1. Only normal storage advances to v7.
+export async function migrate(db: SqlDatabase, supportedVersion = 7): Promise<void> {
+  if (!Number.isInteger(supportedVersion) || supportedVersion < 1 || supportedVersion > 7) throw new Error('Unsupported migration target.');
   await db.execAsync('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
   await exclusiveTransaction(db, async (tx) => {
     const version = await tx.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
@@ -90,6 +91,57 @@ export async function migrate(db: SqlDatabase, supportedVersion = 6): Promise<vo
       ALTER TABLE chapters ADD COLUMN body_available INTEGER NOT NULL DEFAULT 1
         CHECK(body_available IN (0, 1));
       PRAGMA user_version = 6;
+    `);
+    if (supportedVersion >= 7 && (version?.user_version ?? 0) < 7) await tx.execAsync(`
+      -- Only the manifest leaf changes. A pending entry has an ID before its body exists.
+      CREATE TABLE threadmark_entries_v7 (
+        story_id TEXT NOT NULL REFERENCES stories(id), post_id TEXT NOT NULL,
+        chapter_id TEXT NOT NULL UNIQUE CHECK(length(chapter_id) > 0),
+        title TEXT NOT NULL, position INTEGER NOT NULL CHECK(position >= 0),
+        source_url TEXT NOT NULL, currently_listed INTEGER NOT NULL DEFAULT 1 CHECK(currently_listed IN (0, 1)),
+        is_read INTEGER NOT NULL DEFAULT 0 CHECK(is_read IN (0, 1)), PRIMARY KEY(story_id, post_id)
+      );
+      INSERT INTO threadmark_entries_v7(story_id, post_id, chapter_id, title, position, source_url, currently_listed, is_read)
+        SELECT e.story_id, e.post_id, COALESCE(c.id, e.story_id || ':post:' || e.post_id),
+          e.title, e.position, e.source_url, e.currently_listed, e.is_read
+        FROM threadmark_entries e LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id;
+      DROP TABLE threadmark_entries;
+      ALTER TABLE threadmark_entries_v7 RENAME TO threadmark_entries;
+      CREATE UNIQUE INDEX current_threadmark_positions ON threadmark_entries(story_id, position)
+        WHERE currently_listed = 1;
+
+      CREATE TABLE local_imports (
+        story_id TEXT PRIMARY KEY NOT NULL REFERENCES stories(id),
+        package_id TEXT NOT NULL UNIQUE, package_relative_path TEXT NOT NULL UNIQUE,
+        package_sha256 TEXT NOT NULL UNIQUE CHECK(length(package_sha256) = 64 AND package_sha256 NOT GLOB '*[^0-9a-f]*'),
+        package_bytes INTEGER NOT NULL CHECK(package_bytes BETWEEN 1 AND 104857600),
+        importer_version TEXT NOT NULL, opf_path TEXT NOT NULL, imported_at INTEGER NOT NULL CHECK(imported_at >= 0),
+        metadata_json TEXT NOT NULL CHECK(length(CAST(metadata_json AS BLOB)) <= 65536),
+        CHECK(story_id = 'epub:sha256:' || package_sha256)
+      );
+      CREATE TABLE local_import_entries (
+        story_id TEXT NOT NULL REFERENCES local_imports(story_id), post_id TEXT NOT NULL,
+        resource_path TEXT NOT NULL, opf_item_id TEXT NOT NULL,
+        resource_sha256 TEXT NOT NULL CHECK(length(resource_sha256) = 64 AND resource_sha256 NOT GLOB '*[^0-9a-f]*'),
+        role TEXT NOT NULL CHECK(role IN ('primary', 'auxiliary')),
+        PRIMARY KEY(story_id, post_id), UNIQUE(story_id, resource_path), UNIQUE(story_id, opf_item_id),
+        FOREIGN KEY(story_id, post_id) REFERENCES threadmark_entries(story_id, post_id)
+      );
+
+      -- Independent of stories until the entire import commits. Files are owned by attempt ID.
+      CREATE TABLE epub_attempts (
+        id TEXT PRIMARY KEY NOT NULL, package_sha256 TEXT NOT NULL CHECK(length(package_sha256) = 64),
+        package_bytes INTEGER NOT NULL CHECK(package_bytes BETWEEN 1 AND 104857600),
+        validation TEXT, seal TEXT, CHECK((validation IS NULL) = (seal IS NULL))
+      );
+      CREATE TABLE epub_staged_chapters (
+        attempt_id TEXT NOT NULL REFERENCES epub_attempts(id),
+        ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1999),
+        payload TEXT NOT NULL, payload_hash TEXT NOT NULL CHECK(length(payload_hash) = 64),
+        canonical_bytes INTEGER NOT NULL CHECK(canonical_bytes BETWEEN 1 AND 67108864),
+        PRIMARY KEY(attempt_id, ordinal)
+      );
+      PRAGMA user_version = 7;
     `);
   });
 }

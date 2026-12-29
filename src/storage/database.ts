@@ -27,8 +27,15 @@ export async function exclusiveTransaction(db: SqlDatabase, work: (transaction: 
   });
 }
 
-// No async transaction may capture work issued outside its callback.
+// Every repository on the same connection must join the same queue.
+const writers = new WeakMap<SqlDatabase, ReturnType<typeof createWriter>>();
 export function serializeWrites(db: SqlDatabase) {
+  let write = writers.get(db);
+  if (!write) { write = createWriter(db); writers.set(db, write); }
+  return write;
+}
+
+function createWriter(db: SqlDatabase) {
   let tail: Promise<void> = Promise.resolve();
   return function write(work: (transaction: SqlConnection) => Promise<void>, beforeCommit?: BeforeCommitGuard): Promise<void> {
     const result = tail.then(() => exclusiveTransaction(db, work, beforeCommit));
