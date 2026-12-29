@@ -2,6 +2,7 @@ import { epubBookId, epubChapterId, isSha256, type EpubAttempt, type EpubChapter
 import { hashText } from '../epub-spike/hash';
 import { checkAbort, context, LIMITS } from '../epub-spike/limits';
 import { serializeWrites, type SqlConnection, type SqlDatabase } from './database';
+import { removeEdition, replaceReadingData, requireEdition, type EpubReplacement, type SavedEdition } from './epub-maintenance';
 import { attemptDirectory, imagePath, originalPath, requireValid, validateAttempt, validateChapter, validateResult,
   verifyImage, verifyOriginal, type OpenEpubFile } from './epub-validation';
 
@@ -64,6 +65,10 @@ async function writeChapter(tx: SqlConnection, a: EpubAttempt, c: EpubChapter, s
   await tx.runAsync(`INSERT INTO chapters(id, story_id, post_id, title, position, html, content_hash, sanitizer_version,
     block_ids, links, image_discovery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scanned')`,
   id, book, key, c.title, c.ordinal, c.html, c.contentHash, c.sanitizerVersion, JSON.stringify(c.blockIds), JSON.stringify(c.links));
+  await writeImages(tx, a, id, c, signal);
+}
+
+async function writeImages(tx: SqlConnection, a: EpubAttempt, id: string, c: EpubChapter, signal?: AbortSignal) {
   for (const [slot, image] of c.images.entries()) {
     checkAbort(signal);
     const f = 'file' in image ? image.file : null;
@@ -77,7 +82,7 @@ async function writeChapter(tx: SqlConnection, a: EpubAttempt, c: EpubChapter, s
 // Bind the completed processor result to the exact ordered payloads. Keep at most
 // one chapter, one image and bounded sets of keys/digests in memory.
 async function walk(tx: SqlConnection, a: AttemptRow, result: EpubValidation, signal?: AbortSignal,
-  publication?: { open: OpenEpubFile; insert: boolean }) {
+  publication?: { open: OpenEpubFile; insert: boolean; replacement?: EpubReplacement }) {
   validateResult(a, result);
   const count = await tx.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM epub_staged_chapters WHERE attempt_id = ?', a.id);
   requireValid(count?.n === result.chapterCount, 'chapter count');
@@ -107,9 +112,14 @@ async function walk(tx: SqlConnection, a: AttemptRow, result: EpubValidation, si
       }
       images.set(f.digest, f); imageBytes += f.byteLength;
       requireValid(images.size <= LIMITS.images && imageBytes <= LIMITS.imageBytes, 'package image budget');
-      if (publication) await verifyImage(a.id, f, publication.open, ctx);
+      if (publication && publication.replacement?.action !== 'remove-copy') await verifyImage(a.id, f, publication.open, ctx);
     }
     if (publication?.insert) await writeChapter(tx, a, c, signal);
+    if (publication?.replacement) {
+      const { action } = publication.replacement;
+      const id = await replaceReadingData(tx, a, c, action);
+      if (action !== 'remove-copy') await writeImages(tx, a, id, c, signal);
+    }
   }
   requireValid(canonical === result.canonicalBytes, 'canonical size');
   return hashText(JSON.stringify([a.id, a.byteLength, result, hashes]), ctx);
@@ -178,7 +188,12 @@ export function createEpubStorage(db: SqlDatabase, open: OpenEpubFile) {
         `SELECT a.id, CASE WHEN a.seal IS NULL THEN 'staging' ELSE 'validated' END AS state, COUNT(c.ordinal) AS chapters
          FROM epub_attempts a LEFT JOIN epub_staged_chapters c ON a.id = c.attempt_id WHERE a.id = ? GROUP BY a.id`, id);
     },
-    async publish(id: string, signal?: AbortSignal) {
+    async remove(target: SavedEdition) {
+      const expected = { ...target };
+      await write((tx) => removeEdition(tx, expected));
+    },
+    async publish(id: string, signal?: AbortSignal, change?: EpubReplacement) {
+      const replacement = change && { ...change };
       let outcome!: { status: 'published' | 'duplicate'; bookId: string };
       await write(async (tx) => {
         checkAbort(signal);
@@ -187,12 +202,23 @@ export function createEpubStorage(db: SqlDatabase, open: OpenEpubFile) {
         const result: EpubValidation = JSON.parse(a.validation);
         validateResult(a, result);
         const bookId = epubBookId(a.packageHash), existing = await published(tx, bookId);
+        if (replacement) {
+          await requireEdition(tx, replacement);
+          requireValid(existing && existing.id === replacement.bookId && existing.importerVersion === 'epub-m1a-3' &&
+            existing.byteLength === a.byteLength && existing.opfPath === result.opfPath, 'original or import version');
+          const saved = await tx.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM threadmark_entries WHERE story_id=?', bookId);
+          requireValid(saved?.n === result.chapterCount, 'saved spine');
+        }
         await verifyOriginal(a, open, signal);
         if (!existing) await writeBook(tx, a, result);
-        const seal = await walk(tx, a, result, signal, { open, insert: !existing });
+        const seal = await walk(tx, a, result, signal, { open, insert: !existing, replacement });
         requireValid(seal === a.seal, 'validation seal');
+        if (replacement) {
+          await tx.runAsync('UPDATE local_imports SET package_id=?, package_relative_path=? WHERE story_id=?',
+            a.id, originalPath(a.id), bookId);
+        }
         await clearAttempt(tx, id);
-        outcome = { status: existing ? 'duplicate' : 'published', bookId };
+        outcome = { status: existing && !replacement ? 'duplicate' : 'published', bookId };
       }, () => checkAbort(signal));
       return outcome;
     },

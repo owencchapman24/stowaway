@@ -3,7 +3,12 @@ import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, rea
   readSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { epubBookId } from '../../src/domain/epub';
+import { epubBookId, epubChapterId } from '../../src/domain/epub';
+import { createRepository } from '../../src/storage/repository';
+import { createLocalContentFiles } from '../../src/storage/local-files';
+import { cleanupStoryRenders, protectRender } from '../../src/storage/render-cleanup';
+import { hostFiles } from './host-files';
+import { isStoryBusy } from '../../src/importing/ownership';
 import { epubEntries, makeZip, tinyPng, xhtml } from '../../src/epub-spike/fixtures';
 import { replaceEntry } from '../../src/epub-spike/corpus';
 import { LIMITS } from '../../src/epub-spike/limits';
@@ -399,3 +404,180 @@ test.each([3, 40])('publishes a %d-chapter book in one transaction', async (coun
     console.info(`Synthetic publication, ${count} chapters, ${durations[0]!.toFixed(1)} ms`);
   }
 }, 60000);
+
+const main = epubChapterId(bookId, 1);
+const repository = () => createRepository(host.db);
+async function target() {
+  const saved = await repository().getStory(bookId);
+  expect(saved?.source).toBe('epub');
+  return { bookId, packageId: saved!.packageId! };
+}
+async function readBook() {
+  const progress: string[] = [];
+  expect((await importer.selectAndImport(undefined, (state) => progress.push(state.phase))).status).toBe('published');
+  expect(progress).toEqual(['select', 'copy', 'validate', 'validate', 'validate', 'validate', 'save']);
+  const repo = repository(), chapter = (await repo.getChapter(main))!;
+  const locator = { chapterId: main, contentHash: chapter.contentHash, blockId: chapter.blockIds[0]!,
+    offset: 7, progression: 0.4, expandedSpoilers: [] };
+  await repo.saveLocator(locator); await repo.markChapterRead(main);
+  await repo.setEntryRead(bookId, 'spine:0', true);
+  return { chapter, locator, saved: await target() };
+}
+
+test('Library, Contents and Continue Reading reopen the exact edition without either original file', async () => {
+  const { saved, chapter, locator } = await readBook();
+  unlinkSync(disk('picked.epub')); unlinkSync(disk(originalPath(saved.packageId))); reopen();
+  const repo = repository();
+  expect(await repo.getChapter(main)).toEqual(chapter);
+  expect(await repo.getLocator(main)).toEqual(locator);
+  expect(await repo.getContinueReading()).toEqual(await repo.getContinueReading(bookId));
+  expect(await repo.getContinueReading()).toMatchObject({ chapterId: main, storyId: bookId, currentlyListed: true });
+  expect(await repo.getLastChapter()).toBe(main);
+  expect(await repo.getReaderPosition(main)).toEqual({ position: 1, total: 3 });
+  expect(await repo.getStory(bookId)).toMatchObject({ unread: 1, downloaded: 3 });
+  expect((await repo.listChapters(bookId)).map((c) => c.id)).toEqual([0,1,2].map((n) => epubChapterId(bookId, n)));
+  expect(await repo.listSavedUnlisted(bookId)).toEqual([]);
+  expect(await repo.listImageWork(bookId)).toEqual([]);
+  expect(await importer.manage(saved, 'remove-copy')).toMatchObject({ status: 'failed', reason: 'original' });
+  expect(await repo.getChapter(main)).toEqual(chapter);
+});
+
+test('a private render reads only this edition’s validated raster and cleanup respects live sessions', async () => {
+  const { chapter } = await readBook();
+  const local = hostFiles(root), read = jest.spyOn(local, 'read');
+  const content = createLocalContentFiles(local, async (data) => hash(data), async () => tinyPng(), randomUUID);
+  const images = await repository().listChapterImages(main);
+  const render = async () => content.render(chapter, null, { theme: 'paper', fontSize: 20 }, randomUUID(), null, images);
+  const session = await render(), html = readFileSync(disk(session + '/index.html'), 'utf8');
+  expect(html).toContain('src="source-image-0.png"');
+  expect(html).toContain('src="source-image-1.png"');
+  expect(html).not.toMatch(/original\.epub|<img src="(?:https?:|file:|epub\/)/);
+  expect(hash(readFileSync(disk(session + '/source-image-0.png')))).toBe(hash(tinyPng()));
+  const release = protectRender(local, session);
+  await cleanupStoryRenders(local, bookId); expect(local.exists(session)).toBe(true);
+  release(); await cleanupStoryRenders(local, bookId); expect(local.exists(session)).toBe(false);
+  const file = images[0]!.file!, realPath = file.relativePath;
+  for (const path of [realPath.replace(chapter.epub!.packageId, randomUUID()), 'source-assets/' + randomUUID() + '.png', '../private.png']) {
+    file.relativePath = path; read.mockClear();
+    const blocked = await render();
+    expect(read).not.toHaveBeenCalledWith(path);
+    expect(local.exists(blocked + '/source-image-0.png')).toBe(false);
+  }
+  file.relativePath = realPath;
+  const damaged = tinyPng(); damaged[1] = 1; writeFileSync(disk(realPath), damaged);
+  const missing = readFileSync(disk(await render() + '/index.html'), 'utf8');
+  expect(missing).toContain('Repair images from the original EPUB');
+  expect(missing).not.toMatch(/Retry Images|<img src=/);
+  expect(await repository().getChapter(main)).toEqual(chapter);
+});
+
+test('repair, remove reading copy and restore keep the same progress and edition through restart', async () => {
+  const { saved, locator, chapter } = await readBook();
+  const path = (await repository().listChapterImages(main))[0]!.file!.relativePath;
+  unlinkSync(disk(path));
+  let settled = false;
+  expect(await importer.manage(saved, 'repair-images', { onSettled: async () => {
+    expect(isStoryBusy(bookId)).toBe(true);
+    await expect(repository().markChapterRead(main)).rejects.toMatchObject({ code: 'busy' });
+    settled = true;
+  } })).toMatchObject({ status: 'published', cleanupPending: false });
+  expect(settled).toBe(true);
+  const repaired = await target();
+  expect(repaired.packageId).not.toBe(saved.packageId);
+  expect(hash(readFileSync(disk((await repository().listChapterImages(main))[0]!.file!.relativePath)))).toBe(hash(tinyPng()));
+  expect((await repository().getChapter(main))!.html).toEqual(chapter.html);
+  expect((await importer.manage(saved, 'remove-story')).status).toBe('failed');
+  expect((await importer.manage(repaired, 'remove-copy')).status).toBe('published');
+  reopen();
+  const purged = await target();
+  expect(folders()).toEqual([purged.packageId]);
+  expect(hash(readFileSync(disk(originalPath(purged.packageId))))).toBe(hash(book));
+  expect(files.list(attemptDirectory(purged.packageId)).some((name) => name.endsWith('.png'))).toBe(false);
+  expect(await repository().getStory(bookId)).toMatchObject({ unread: 1, total: 3, downloaded: 0 });
+  expect(await repository().getContinueReading()).toBeNull();
+  expect(await repository().getChapter(main)).toBeNull();
+  expect(await repository().getLocator(main)).toEqual(locator);
+  expect(await repository().listChapterImages(main)).toEqual([]);
+  expect((await importer.selectAndImport()).status).toBe('duplicate');
+  expect(await repository().getChapter(main)).toBeNull();
+  unlinkSync(disk('picked.epub'));
+  expect((await importer.manage(purged, 'restore-copy')).status).toBe('published');
+  reopen();
+  expect((await repository().getChapter(main))!.html).toEqual(chapter.html);
+  expect(await repository().getLocator(main)).toEqual(locator);
+  expect(await repository().getContinueReading()).toMatchObject({ chapterId: main });
+  expect(await repository().getStory(bookId)).toMatchObject({ unread: 1, downloaded: 3 });
+  expect(await repository().listChapterImages(main)).toHaveLength(2);
+}, 20000);
+
+test('reselecting a different package cannot change a removed reading copy, an exact one restores it', async () => {
+  const { saved, locator } = await readBook();
+  await importer.manage(saved, 'remove-copy');
+  const current = await target();
+  unlinkSync(disk(originalPath(current.packageId)));
+  writeFileSync(disk('picked.epub'), makeZip(epubEntries(2)));
+  expect(await importer.manage(current, 'select-original')).toMatchObject({ status: 'failed', reason: 'different' });
+  expect(await repository().getChapter(main)).toBeNull();
+  expect(folders()).toEqual([current.packageId]);
+  writeFileSync(disk('picked.epub'), book);
+  expect((await importer.manage(current, 'select-original')).status).toBe('published');
+  expect(await repository().getLocator(main)).toEqual(locator);
+  expect(await repository().getContinueReading()).toMatchObject({ chapterId: main });
+}, 15000);
+
+test.each(['prose', 'slot', 'resource', 'recipe', 'commit', 'cancel'])('failed repair preserves the previous generation on %s mismatch', async (mode) => {
+  const { saved, locator } = await readBook();
+  const controller = new AbortController();
+  if (mode === 'prose') await host.db.runAsync("UPDATE chapters SET html='changed' WHERE id=?", main);
+  if (mode === 'slot') await host.db.runAsync("UPDATE chapter_images SET block_id='block-0001' WHERE chapter_id=? AND slot=0", main);
+  if (mode === 'resource') await host.db.runAsync("UPDATE local_import_entries SET resource_sha256=? WHERE post_id='spine:1'", 'a'.repeat(64));
+  if (mode === 'recipe') await host.db.runAsync("UPDATE local_imports SET importer_version='new-version'");
+  if (mode === 'commit' || mode === 'cancel') atWrite('UPDATE local_imports SET package_id', () => {
+    if (mode === 'commit') host.failNextCommit(); else controller.abort();
+  });
+  const before = await repository().getChapter(main);
+  expect(await importer.manage(saved, 'repair-images', { signal: controller.signal })).toMatchObject({
+    status: mode === 'cancel' ? 'cancelled' : 'failed', cleanupPending: false,
+  });
+  expect(await repository().getChapter(main)).toEqual(before);
+  expect(await repository().getLocator(main)).toEqual(locator);
+  expect(await storage().privateAttempts()).toEqual([]);
+  expect(folders()).toEqual([saved.packageId]);
+}, 12000);
+
+test('a cancelled repair retries cleanup of the abandoned attempt and leaves the existing package alone', async () => {
+  const { saved } = await readBook(), controller = new AbortController(), remove = files.removeFile;
+  files.removeFile = () => { throw Error('locked'); };
+  const result = await importer.manage(saved, 'repair-images', {
+    signal: controller.signal, progress: (p) => { if (p.chapters === 1) controller.abort(); },
+  });
+  expect(result).toMatchObject({ status: 'cancelled', cleanupPending: true, pendingAttempt: expect.any(String) });
+  expect(result.pendingAttempt).not.toBe(saved.packageId);
+  expect(folders()).toHaveLength(2);
+  files.removeFile = remove;
+  expect(await importer.recover(result.pendingAttempt)).toEqual({ removed: 1, pending: false });
+  expect(folders()).toEqual([saved.packageId]);
+  expect(await target()).toEqual(saved);
+});
+
+test('full removal rolls back before COMMIT and preserves other books and the provider during cleanup retry', async () => {
+  const { saved } = await readBook();
+  const second = makeZip(epubEntries(2)); writeFileSync(disk('picked.epub'), second);
+  await importer.selectAndImport();
+  host.failNextCommit();
+  expect((await importer.manage(saved, 'remove-story')).status).toBe('failed');
+  expect(await target()).toEqual(saved);
+  const remove = files.removeFile;
+  files.removeFile = () => { throw Error('busy'); };
+  expect(await importer.manage(saved, 'remove-story')).toEqual({ status: 'removed', cleanupPending: true });
+  expect(await repository().getStory(bookId)).toBeNull();
+  expect(await repository().getLocator(main)).toBeNull();
+  expect(await repository().getContinueReading()).toBeNull();
+  expect(folders()).toHaveLength(2);
+  files.removeFile = remove;
+  reopen();
+  expect(await importer.recover(saved.packageId)).toEqual({ removed: 1, pending: false });
+  expect(folders()).toHaveLength(1);
+  expect(await repository().getStory(epubBookId(hash(second)))).toMatchObject({ unread: 3, downloaded: 3 });
+  expect(hash(readFileSync(disk('picked.epub')))).toBe(hash(second));
+}, 12000);

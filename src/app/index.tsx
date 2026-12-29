@@ -6,9 +6,12 @@ import { isStoryBusy, subscribeStoryOperations, subscribeStorySettled } from '..
 import { useStorage } from '../storage/context';
 import { AppStyleSheet } from '../ui/appearance-modal';
 import { diagnosticAllowed } from '../epub-spike/policy';
+import { BUILD_AUDIENCE } from '../config/build-audience';
+import { EPUB_ORIGIN, sourceEligibility } from '../sources/registry';
 import { AppScreen, AppText, Button, ContinueReadingCard, InlineBanner, LoadingState, ScreenHeader, SectionHeader, StoryRow, uiStyles } from '../ui/components';
 
 export default function Library() {
+  const filesAllowed = sourceEligibility(EPUB_ORIGIN, 'import-file', BUILD_AUDIENCE).status === 'allowed';
   const { repository, imageWarning, appStyle = 'stowaway', changeAppStyle } = useStorage();
   const [appearance, setAppearance] = useState(false);
   const [styleSaving, setStyleSaving] = useState(false);
@@ -46,7 +49,7 @@ export default function Library() {
   }
   return <AppScreen><View style={{ flex: 1 }} accessibilityElementsHidden={appearance} importantForAccessibility={appearance ? 'no-hide-descendants' : 'auto'}><FlatList data={stories} keyExtractor={(story) => story.id}
     contentContainerStyle={uiStyles.content} ListHeaderComponent={<View style={uiStyles.section}>
-      <ScreenHeader title="Stowaway" large action={<Button label="Add Story" text="＋" variant="tertiary" onPress={() => router.push('/add-story')} />} />
+      <ScreenHeader title="Stowaway" large action={<Button label="Add Story" text={filesAllowed ? '＋ Add' : '＋'} variant="tertiary" onPress={() => router.push('/add-story')} />} />
       {imageWarning && <InlineBanner tone="warning" message={imageWarning} />}
       {error && <InlineBanner tone="error" message={error} />}
       {target && <View><SectionHeader>Continue Reading</SectionHeader><ContinueReadingCard target={target} disabled={targetBusy || refreshPending}
@@ -55,7 +58,7 @@ export default function Library() {
     </View>} renderItem={({ item }) => <StoryRow story={item}
       onPress={() => router.push({ pathname: '/story', params: { story: item.id } })} />}
     ListEmptyComponent={!loaded ? <LoadingState text="Opening your library…" /> : !error ? <View style={uiStyles.section}>
-      <SectionHeader>No stories yet</SectionHeader><AppText>Paste a public SpaceBattles thread URL to build your offline library.</AppText>
+      <SectionHeader>No stories yet</SectionHeader><AppText>{filesAllowed ? 'Import an EPUB from Files or paste a public SpaceBattles thread URL.' : 'Paste a public SpaceBattles thread URL to build your offline library.'}</AppText>
       <Button label="Add your first story" text="Add Story" variant="primary" onPress={() => router.push('/add-story')} />
     </View> : null} ListFooterComponent={<View style={{ marginTop: 32, gap: 24 }}>
       <Button label="App Style" text={'App Style · ' + (appStyle === 'classic' ? 'Classic' : 'Stowaway')} variant="tertiary" quiet onPress={() => setAppearance(true)} />

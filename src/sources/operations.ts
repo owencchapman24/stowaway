@@ -1,9 +1,10 @@
 import { storyOrigin, type SourceDenial } from '../domain/source-capabilities';
-import type { StoryMetadata } from '../domain/types';
+import type { StoryMetadata, StorySummary } from '../domain/types';
 import type { importNativeStory, updateNativeStory } from '../importing/native';
 import type { downloadNativeImages } from '../images/native';
 import type { cleanupNativeStoryFiles, manageNativeStory } from '../storage/management-native';
-import { sourceEligibility, SPACEBATTLES_ORIGIN } from './registry';
+import { EPUB_ORIGIN, sourceEligibility, SPACEBATTLES_ORIGIN } from './registry';
+import { isAttemptId } from '../storage/epub-validation';
 
 export class SourceOperationFailure extends Error {
   readonly code: 'policy-disabled' | 'unsupported-source' | 'unsupported-operation';
@@ -25,10 +26,18 @@ export type SourceUpdateResult = WithDenial<Awaited<ReturnType<SourceServices['u
 export type SourceImageResult = WithDenial<Awaited<ReturnType<SourceServices['downloadImages']>>>;
 
 /** No native imports, IO or ownership here. Legacy services own allowed-path settlement. */
-export function createSourceOperations(audience: unknown, services: SourceServices) {
+type FileServices = Pick<typeof import('../importing/epub-native'), 'importFile' | 'manageFile' | 'recoverFiles'>;
+export function createSourceOperations(audience: unknown, services: SourceServices, files?: FileServices) {
   function denial(origin: unknown, operation: Parameters<typeof sourceEligibility>[1]) {
     const eligibility = sourceEligibility(origin, operation, audience);
     return eligibility.status === 'allowed' ? null : new SourceOperationFailure(eligibility);
+  }
+  function unsupported() {
+    return new SourceOperationFailure({ status: 'unsupported', reason: 'operation', message: 'This library operation is not supported.' });
+  }
+  function savedFile(story: StorySummary) {
+    if (storyOrigin(story)?.kind !== 'file' || !story.packageId || !isAttemptId(story.packageId)) throw unsupported();
+    return { bookId: story.id, packageId: story.packageId };
   }
   async function importStory(...args: Parameters<SourceServices['importStory']>): Promise<SourceImportResult> {
     const failure = denial(SPACEBATTLES_ORIGIN, 'import');
@@ -38,6 +47,25 @@ export function createSourceOperations(audience: unknown, services: SourceServic
   }
   return {
     importStory,
+    async importFile(...args: Parameters<FileServices['importFile']>) {
+      const failure = denial(EPUB_ORIGIN, 'import-file');
+      if (failure || !files) throw failure ?? unsupported();
+      return files.importFile(...args);
+    },
+    async manageFile(story: StorySummary, action: Parameters<FileServices['manageFile']>[1],
+      options: Parameters<FileServices['manageFile']>[2]) {
+      const target = savedFile(story);
+      if (!files || !['repair-images', 'restore-copy', 'remove-copy', 'remove-story', 'select-original'].includes(action)) throw unsupported();
+      const failure = denial(EPUB_ORIGIN, action);
+      if (failure) throw failure;
+      return files.manageFile(target, action, options);
+    },
+    async recoverFiles(story?: StorySummary) {
+      const target = story && savedFile(story);
+      const failure = denial(EPUB_ORIGIN, 'cleanup');
+      if (failure || !files) throw failure ?? unsupported();
+      return files.recoverFiles(target);
+    },
     async resumeStory(story: StoryMetadata, repository: Parameters<SourceServices['importStory']>[1],
       options?: Parameters<SourceServices['importStory']>[2]): Promise<SourceImportResult> {
       const failure = denial(storyOrigin(story), 'resume');
@@ -60,7 +88,7 @@ export function createSourceOperations(audience: unknown, services: SourceServic
       return { storyId: story.id, summary: null, failure };
     },
     async manageStory(...args: Parameters<SourceServices['manageStory']>) {
-      const failure = args[1] !== 'downloads' && args[1] !== 'story'
+      const failure = args[0].source === 'epub' || (args[1] !== 'downloads' && args[1] !== 'story')
         ? new SourceOperationFailure({ status: 'unsupported', reason: 'operation', message: 'This library operation is not supported.' })
         : denial(storyOrigin(args[0]), args[1] === 'downloads' ? 'remove-downloads' : 'remove-story');
       if (!failure) return services.manageStory(...args);

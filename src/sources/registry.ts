@@ -8,7 +8,13 @@ interface SourceDescriptor {
 }
 
 export const SPACEBATTLES_ORIGIN = Object.freeze({ kind: 'remote', source: 'spacebattles' } as const);
+export const EPUB_ORIGIN = Object.freeze({ kind: 'file', source: 'epub' } as const);
 const reading = ['read', 'read-state', 'locator', 'continue'] as const;
+const epub: SourceDescriptor = Object.freeze({
+  origin: EPUB_ORIGIN, distribution: 'internal-only',
+  acquisition: Object.freeze(['import-file', 'select-original'] as const),
+  local: Object.freeze([...reading, 'repair-images', 'restore-copy', 'remove-copy', 'remove-story', 'cleanup'] as const),
+});
 // Descriptors list implemented operations only. Provenance is never a registry key.
 const fixture: SourceDescriptor = Object.freeze({
   origin: Object.freeze({ kind: 'fixture', source: 'fixture' } as const), distribution: 'public-approved',
@@ -25,6 +31,7 @@ export function sourceDescriptor(origin: unknown): SourceDescriptor | null {
   const candidate = origin as { kind?: unknown; source?: unknown };
   if (candidate.kind === 'fixture' && candidate.source === 'fixture') return fixture;
   if (candidate.kind === 'remote' && candidate.source === 'spacebattles') return spacebattles;
+  if (candidate.kind === 'file' && candidate.source === 'epub') return epub;
   return null;
 }
 
@@ -39,6 +46,7 @@ export function sourceEligibility(origin: unknown, operation: SourceOperation, a
   const build = parseBuildAudience(audience);
   if (build !== 'unconfigured' && (descriptor.distribution === 'public-approved' ||
       descriptor.distribution === 'internal-only' && build === 'internal-personal')) return { status: 'allowed' };
+  if (descriptor === epub) return { status: 'policy-disabled', message: 'Selecting EPUB files requires the internal personal build. Saved books remain available offline.' };
   return { status: 'policy-disabled', message: build === 'unconfigured'
     ? 'Source downloads are unavailable because this build has no valid acquisition audience. Existing local reading and removal remain available.'
     : 'SpaceBattles downloads are available only in the internal personal build. Existing local reading and removal remain available.' };

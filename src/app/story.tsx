@@ -19,6 +19,10 @@ import { importProgressText, imageProgressText } from '../ui/operation-copy';
 import { failureContext } from '../importing/failure-presentation';
 import { acquireStory, ImportFailure, isStoryBusy, subscribeStoryOperations, subscribeStorySettled, withLocalStoryWrite } from '../importing/ownership';
 import { CLEANUP_WARNING, type ManagementAction } from '../storage/management';
+import type { EpubAction } from '../storage/epub-maintenance';
+import type { EpubProgress } from '../importing/epub-import';
+import { fileMessage, fileProgress } from '../ui/epub-copy';
+import { editionLabel } from '../domain/epub';
 
 export default function StoryContents() {
   const params = useLocalSearchParams<{ story?: string }>();
@@ -51,7 +55,13 @@ function Contents({ id }: { id: string }) {
   const [managing, setManaging] = useState(false);
   const [managementStatus, setManagementStatus] = useState<string | null>(null);
   const [cleanupWarning, setCleanupWarning] = useState<string | null>(null);
-  const management = useRef<{ phase: 'first' | 'final' | 'running'; story: { id: string }; action: ManagementAction } | null>(null);
+  const management = useRef<{ phase: 'first' | 'final' | 'running'; story: { id: string }; action: ManagementAction | EpubAction } | null>(null);
+  const currentStory = useRef<StorySummary | null>(null);
+  const fileCleanup = useRef(new Map<string, StorySummary>());
+  const fileAbort = useRef<AbortController | null>(null);
+  const [fileStep, setFileStep] = useState<EpubProgress | null>(null);
+  const fileCleanupMessage = 'Some local files may need cleanup. Saved books are protected.';
+  const list = useRef<FlatList<StoryContentsEntry & { saved: boolean }>>(null);
   const readWrite = useRef<object | null>(null);
   const ownedElsewhere = useSyncExternalStore(subscribeStoryOperations, () => isStoryBusy(id));
   const busy = running || savingRead || managing || ownedElsewhere || refreshingForeign;
@@ -71,6 +81,7 @@ function Contents({ id }: { id: string }) {
       ]);
       if (focused.current && version === readVersion.current) {
         displayedEntries.current = [...current, ...unlisted];
+        currentStory.current = next;
         setResume(target); setStory(next); setEntries(current); setSaved(unlisted); setImageSummary(images);
         setError(next ? null : 'Story is not in the local library.');
         return 'applied' as const;
@@ -78,6 +89,7 @@ function Contents({ id }: { id: string }) {
     } catch {
       if (focused.current && version === readVersion.current) {
         displayedEntries.current = [];
+        currentStory.current = null;
         setResume(null); setStory(null); setEntries([]); setSaved([]); setImageSummary(null);
         setError('storage: Could not read local story contents.');
         return 'failed' as const;
@@ -96,6 +108,7 @@ function Contents({ id }: { id: string }) {
     return () => {
       focused.current = false; focusRefresh.current = null; foreignRefresh.current = null; setRefreshingForeign(false); focusVersion.current++; readVersion.current++; abort.current?.abort();
       if (management.current?.phase !== 'running') management.current = null;
+      fileAbort.current?.abort();
     };
   }, [refresh]));
   useEffect(() => subscribeStorySettled((settledId) => {
@@ -111,7 +124,10 @@ function Contents({ id }: { id: string }) {
     })();
   }), [id, refresh]);
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => { if (state !== 'active') abort.current?.abort(); });
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') abort.current?.abort();
+      if (state === 'background') fileAbort.current?.abort();
+    });
     return () => subscription.remove();
   }, []);
 
@@ -183,8 +199,10 @@ function Contents({ id }: { id: string }) {
     });
   }
 
-  function confirmManagement(action: ManagementAction) {
-    if (!focused.current || foreignRefresh.current || abort.current || readWrite.current || management.current || isStoryBusy(id) || story?.id !== id || !can(action === 'downloads' ? 'remove-downloads' : 'remove-story')) return;
+  function confirmManagement(action: ManagementAction | EpubAction) {
+    const operation = action === 'downloads' ? 'remove-downloads' : action === 'story' ? 'remove-story' : action;
+    if (!canAct() || focusRefresh.current || story?.id !== id || !can(operation)) return;
+    if (story.source === 'epub' && currentStory.current?.packageId !== story.packageId) return;
     const token = { phase: 'first' as 'first' | 'final' | 'running', story, action };
     management.current = token; setManaging(true);
     const valid = () => focused.current && management.current === token && token.story.id === id;
@@ -195,32 +213,70 @@ function Contents({ id }: { id: string }) {
       setError(null); setOutcome(null); setProgress(null); setImageOutcome(null); setImageProgress(null); setManagementStatus(null);
       const refreshed: { value: Awaited<ReturnType<typeof refresh>> } = { value: 'stale' };
       try {
-        const result = await sourceOperations.manageStory(token.story, action, repository, async () => {
+        const onSettled = async () => {
           while (focused.current && refreshed.value === 'stale') refreshed.value = await refresh();
-        });
+        };
+        if (action !== 'downloads' && action !== 'story') {
+          list.current?.scrollToOffset({ offset: 0, animated: false });
+          const controller = new AbortController(); fileAbort.current = controller;
+          const result = await sourceOperations.manageFile(token.story, action, { signal: controller.signal, onSettled,
+            progress: (step) => { if (valid()) setFileStep(step); } });
+          if (valid()) {
+            if (result.cleanupPending) {
+              if (result.pendingAttempt) {
+                fileCleanup.current.set(result.pendingAttempt, { ...token.story, packageId: result.pendingAttempt });
+              }
+              if ((!result.pendingAttempt || result.status === 'uncertain') && token.story.packageId) {
+                fileCleanup.current.set(token.story.packageId, token.story);
+              }
+              setCleanupWarning(fileCleanupMessage);
+            }
+            if (result.status === 'published' || result.status === 'removed') {
+              if (refreshed.value === 'applied') setError(null);
+              setManagementStatus(action === 'remove-copy' ? 'Reading copy removed. The original, Read marks and saved positions are retained.'
+                : action === 'remove-story' ? 'Book removed from this device.'
+                : action === 'repair-images' ? 'Images rebuilt from the original. Saved text is unchanged.'
+                : 'Reading copy restored. Read marks and saved positions are retained.');
+            } else setError(fileMessage(result));
+          }
+          return;
+        }
+        const result = await sourceOperations.manageStory(token.story, action, repository, onSettled);
         if (valid()) {
           setCleanupWarning(result.warning);
           if (refreshed.value === 'applied') setError(null);
           setManagementStatus(action === 'downloads' ? 'Downloads removed. Story metadata, Read/Unread state, positions and update history retained. Use Resume Download for current chapters.' : 'Story removed from this device. Return to Library to continue.');
         }
       } catch (failure) {
-        if (valid()) setError(failure instanceof ImportFailure || failure instanceof SourceOperationFailure ? failure.message : 'Local removal could not finish. Reopen contents to check the saved state before retrying.');
+        if (valid()) setError(failure instanceof ImportFailure || failure instanceof SourceOperationFailure ? failure.message : 'Could not confirm the local change. Reopen Contents before retrying.');
       } finally {
+        fileAbort.current = null;
+        if (focused.current) setFileStep(null);
         if (management.current === token) { management.current = null; if (focused.current) setManaging(false); }
       }
     };
-    if (action === 'downloads') {
+    if (action === 'remove-copy') {
+      token.phase = 'final';
+      Alert.alert(`Remove reading copy of ${story.title}?`, `${editionLabel(id)}. Remove the readable text and extracted images. Keep the original EPUB, Read marks and saved positions so you can restore the book offline.`,
+        [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Remove Reading Copy', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
+    } else if (action === 'downloads') {
       token.phase = 'final';
       Alert.alert(`Remove downloads for ${story.title}?`, 'Remove downloaded text and local story images from this device. Keep this story in your Library, including Threadmarks metadata, Read/Unread state, saved reading positions and update history. Current chapters can be downloaded again with Resume Download.',
         [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Remove Downloads', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
-    } else {
-      Alert.alert(`Remove ${story.title}?`, 'Remove this story and all of its Stowaway data from this device, including text/images, Read/Unread state, reading positions, Threadmark metadata and update history.',
+    } else if (action === 'story' || action === 'remove-story') {
+      Alert.alert(`Remove ${story.title}?`, action === 'remove-story' ?
+        `${editionLabel(id)}. Remove this book, its private EPUB copy, images, Read marks and reading positions. The file you selected in Files will stay untouched.` :
+        'Remove this story and all of its Stowaway data from this device, including text/images, Read/Unread state, reading positions, Threadmark metadata and update history.',
         [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Continue', onPress: () => {
           if (!valid() || token.phase !== 'first') return;
           token.phase = 'final';
-          Alert.alert(`Confirm removal of ${token.story.title}`, 'This removes all local state for this story. Importing it again starts fresh with Unread chapters. This cannot be undone.',
-            [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Remove Story', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
+          Alert.alert(`Confirm removal of ${token.story.title}`, action === 'remove-story'
+            ? `${editionLabel(id)} will be removed. Importing it again starts fresh. This cannot be undone.`
+            : 'This removes all local state for this story. Importing it again starts fresh with Unread chapters. This cannot be undone.',
+            [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: action === 'remove-story' ? 'Remove Book' : 'Remove Story', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
         } }], { cancelable: true, onDismiss: () => { if (token.phase === 'first') cancel(); } });
+    } else {
+      token.phase = 'final'; void perform();
     }
   }
 
@@ -232,9 +288,14 @@ function Contents({ id }: { id: string }) {
     management.current = token; setManaging(true);
     try {
       release = acquireStory(id);
-      await sourceOperations.cleanupStoryFiles(id, repository);
+      if (fileCleanup.current.size) {
+        for (const [packageId, target] of fileCleanup.current) {
+          if (!(await sourceOperations.recoverFiles(target)).pending) fileCleanup.current.delete(packageId);
+        }
+        if (fileCleanup.current.size) throw Error('Pending cleanup');
+      } else await sourceOperations.cleanupStoryFiles(id, repository);
       if (focused.current && management.current === token) setCleanupWarning(null);
-    } catch { if (focused.current && management.current === token) setCleanupWarning(CLEANUP_WARNING); }
+    } catch { if (focused.current && management.current === token) setCleanupWarning(fileCleanup.current.size ? fileCleanupMessage : CLEANUP_WARNING); }
     finally {
       try {
         const refreshed: { value: Awaited<ReturnType<typeof refresh>> } = { value: 'stale' };
@@ -259,7 +320,16 @@ function Contents({ id }: { id: string }) {
     }
   }
   const maintenance = story && <View style={{ marginTop: 32, gap: 24 }}>
-        {!!story.sourceUrl && <View style={{ gap: 8 }}>
+        {story.source === 'epub' && <View style={{ gap: 10 }}>
+          <SectionHeader>Imported EPUB</SectionHeader>
+          <AppText tone="secondary">Stored on this device. Formatting is simplified and links within the book are inactive.</AppText>
+          {!!imageSummary && story.downloaded > 0 && <AppText tone="caption">{imageSummary.local} local images · {imageSummary.omitted} omitted</AppText>}
+          {story.downloaded > 0 && !!imageSummary?.local && can('repair-images') &&
+            <Button label="Repair Images from Original" text="Repair Images from Original" disabled={busy} onPress={() => confirmManagement('repair-images')} />}
+          {can('select-original') && <Button label="Select Original File" text="Select Original File" variant="tertiary" disabled={busy} onPress={() => confirmManagement('select-original')} />}
+          {story.downloaded > 0 && can('remove-copy') && <Button label="Remove Reading Copy" text="Remove Reading Copy" variant="destructive" disabled={busy} onPress={() => confirmManagement('remove-copy')} />}
+        </View>}
+        {!!story.sourceUrl && can('view-source') && <View style={{ gap: 8 }}>
           <SectionHeader>Story Actions</SectionHeader>
           {(can('update') || can('images') || can('resume')) && <>
             <View style={styles.actions}>
@@ -278,8 +348,10 @@ function Contents({ id }: { id: string }) {
             <Button label={'Remove downloads for ' + story.title} text="Remove Downloads" variant="destructive" disabled={busy} onPress={() => confirmManagement('downloads')} /></>}
         </View>}
         {can('remove-story') && <View style={{ gap: 8 }}><SectionHeader>Danger Zone</SectionHeader>
+          {story.source === 'epub' ? <Button label={'Remove book ' + story.title + ' and all local state'} text="Remove Book" variant="destructive" disabled={busy} onPress={() => confirmManagement('remove-story')} /> : <>
           <AppText tone="secondary">Remove this story and all of its Stowaway data from this device.</AppText>
           <Button label={'Remove story ' + story.title + ' and all local state'} text="Remove Story" variant="destructive" disabled={busy} onPress={() => confirmManagement('story')} />
+          </>}
         </View>}
         {__DEV__ && !!imageOutcome?.mimeDiagnostics?.length && <View><SectionHeader>Development diagnostics</SectionHeader>
           {imageOutcome.mimeDiagnostics.map((diagnostic) => <AppText tone="caption" key={diagnostic.chapterId + ':' + diagnostic.slot}>
@@ -289,19 +361,22 @@ function Contents({ id }: { id: string }) {
       </View>;
   return <AppScreen>
     <Stack.Screen options={{ gestureEnabled: !busy }} />
-    <FlatList data={rows} keyExtractor={(entry) => entry.id} contentContainerStyle={styles.content}
+    <FlatList ref={list} data={rows} keyExtractor={(entry) => entry.id} contentContainerStyle={styles.content}
       ListHeaderComponent={<View style={[styles.section, { marginBottom: 0, gap: 8 }]}>
         <ScreenHeader display action={story && <Button label={showActions ? 'Hide story actions' : 'Show story actions'} text="…" variant="tertiary" quiet icon expanded={showActions} onPress={() => setShowActions(!showActions)} />} title={story?.title ?? 'Story contents'} back={<Button label="Return to Library" text="‹ Library" variant="tertiary" disabled={busy}
           onPress={() => { if (canAct()) router.replace('/'); }} />} />
         {story && <>
           {story.author && <AppText tone="secondary">{story.author}</AppText>}
           <AppText tone="secondary">{storySummary(story)}</AppText>
+          {story.source === 'epub' && <AppText tone="caption">{editionLabel(id)}</AppText>}
           {readingTarget ? <View style={{ gap: 8 }}>
             <Button label={resume ? 'Continue Reading' : 'Start Reading'} text={resume ? 'Continue Reading' : 'Start Reading'} variant="primary" disabled={busy || refreshingFocus}
               onPress={() => openChapter(readingTarget)} />
             <AppText tone="secondary">{resume?.chapterTitle ?? start?.title}</AppText>
             {resume && !resume.currentlyListed && <AppText tone="caption">Saved chapter no longer listed</AppText>}
-          </View> : can('resume') && story.downloaded < story.total &&
+          </View> : can('restore-copy') && !story.downloaded ?
+            <Button label="Restore Reading Copy" text="Restore Reading Copy" variant="primary" disabled={busy} onPress={() => confirmManagement('restore-copy')} />
+            : can('resume') && story.downloaded < story.total &&
             <Button label="Resume Download" text="Resume Download" variant="primary" disabled={busy} onPress={resumeDownload} />}
 
         </>}
@@ -322,13 +397,15 @@ function Contents({ id }: { id: string }) {
           {__DEV__ && imageOutcome.failure && <AppText tone="caption">{imageOutcome.failure.code}: {imageOutcome.failure.message}</AppText>}
         </InlineBanner>}
         {error && <InlineBanner tone="error" message={error} />}
-        {managing && <LoadingState text="Library management is awaiting confirmation or finishing locally…" />}
+        {managing && (fileStep ? <OperationPanel title="Working on this EPUB" message={fileProgress(fileStep)}
+          cancelLabel="Cancel EPUB operation" onCancel={() => fileAbort.current?.abort()} />
+          : <LoadingState text="Library management is awaiting confirmation or finishing locally…" />)}
         {managementStatus && <InlineBanner tone="success" message={managementStatus} />}
         {cleanupWarning && <InlineBanner tone="warning" message={cleanupWarning}>
           <Button label="Retry local cleanup" text="Retry Cleanup" disabled={busy} onPress={() => { void retryCleanup(); }} />
         </InlineBanner>}
         {showActions && maintenance}
-        {!!entries.length && <SectionHeader>Chapters</SectionHeader>}
+        {!!entries.length && <SectionHeader>{story?.source === 'epub' ? 'Contents' : 'Chapters'}</SectionHeader>}
       </View>}
       renderItem={({ item }) => <View>
         {item.saved && item.id === saved[0]?.id && <View style={{ marginTop: 24, marginBottom: 12, gap: 4 }}>

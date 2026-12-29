@@ -1,5 +1,14 @@
 import type { Chapter } from './types';
 
+export function isEpubBook(id: unknown): id is string {
+  return typeof id === 'string' && /^epub:sha256:[0-9a-f]{64}$/.test(id);
+}
+
+/** A compact visual distinction between repacks. Never used as a database key. */
+export function editionLabel(id: string) {
+  return isEpubBook(id) ? 'Edition ' + id.slice('epub:sha256:'.length, 'epub:sha256:'.length + 8).toUpperCase() : '';
+}
+
 export function isSha256(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 }
@@ -11,7 +20,7 @@ export function epubBookId(digest: string) {
 }
 
 export function epubChapterId(book: string, ordinal: number) {
-  if (typeof book !== 'string' || !/^epub:sha256:[0-9a-f]{64}$/.test(book) ||
+  if (!isEpubBook(book) ||
       !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= 2000) throw new Error('Invalid EPUB chapter identity.');
   return `${book}:spine:${ordinal}`;
 }

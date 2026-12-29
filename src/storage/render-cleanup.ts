@@ -1,4 +1,5 @@
 import { chapterId } from '../domain/identity';
+import { epubChapterId, isEpubBook } from '../domain/epub';
 import { UUID, type LocalFiles } from './file-primitives';
 
 const active = new Map<string, Map<string, number>>();
@@ -33,8 +34,13 @@ export async function cleanupStoryRenders(files: LocalFiles, story: string) {
     try { owner = JSON.parse(String.fromCharCode(...bytes)); } catch { continue; }
     if (!owner || Object.keys(owner).sort().join(',') !== 'chapterId,storyId,version' || owner.version !== 1 ||
         owner.storyId !== story || typeof owner.chapterId !== 'string') continue;
-    const post = owner.chapterId.slice(`${story}:post:`.length);
-    if (!/^[1-9][0-9]*$/.test(post) || owner.chapterId !== chapterId(story, post)) continue;
+    if (isEpubBook(story)) {
+      const ordinal = Number(owner.chapterId.slice(story.length + ':spine:'.length));
+      if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= 2000 || owner.chapterId !== epubChapterId(story, ordinal)) continue;
+    } else {
+      const post = owner.chapterId.slice(`${story}:post:`.length);
+      if (!/^[1-9][0-9]*$/.test(post) || owner.chapterId !== chapterId(story, post)) continue;
+    }
     const children = files.list(directory);
     if (paths.has(directory) || children.some((name) =>
       !/^(index\.html|owner\.json|asset-harbor\.png|source-image-[0-9]+\.(png|jpeg|webp))$/.test(name) ||

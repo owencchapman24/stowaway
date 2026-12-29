@@ -55,6 +55,20 @@ async function hasManifestIds(db: SqlConnection) {
   return (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version === 7;
 }
 
+// Only a published sidecar makes an EPUB visible. Never mention v7 tables on
+// historical connections, including the isolated v1 reader diagnostic.
+const legacy = "s.source IN ('fixture','spacebattles')";
+const published = "s.source = 'epub' AND s.id = 'epub:' || s.thread_id AND l.story_id = s.id";
+const spine = "e.post_id = 'spine:' || e.position AND e.chapter_id = s.id || ':' || e.post_id AND e.currently_listed = 1";
+const publicationJoin = 'LEFT JOIN local_imports l ON l.story_id = s.id';
+const resourceJoin = 'LEFT JOIN local_import_entries r ON r.story_id = e.story_id AND r.post_id = e.post_id';
+function visibleChapter(v7: boolean) {
+  return `EXISTS (SELECT 1 FROM stories s WHERE s.id = c.story_id AND (${legacy}
+    ${v7 ? `OR EXISTS (SELECT 1 FROM local_imports l JOIN threadmark_entries e ON e.story_id = l.story_id
+      JOIN local_import_entries r ON r.story_id = e.story_id AND r.post_id = e.post_id
+      WHERE ${published} AND ${spine} AND e.chapter_id = c.id AND e.post_id = c.post_id)` : ''}))`;
+}
+
 export function createRepository(db: SqlDatabase) {
   const write = serializeWrites(db);
   // Reserve known owners synchronously so a later import cannot overtake a
@@ -75,31 +89,46 @@ export function createRepository(db: SqlDatabase) {
     const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
     return (version?.user_version ?? 0) >= 5 ? 'e.is_read' : '0';
   }
-  const storySelect = (read: string, available: string) => `SELECT s.id, s.source, s.thread_id AS threadId, s.title,
+  const storySelect = async () => {
+    const v7 = await hasManifestIds(db), read = await readColumn(), available = await availableBody(db);
+    return `SELECT s.id, s.source, s.thread_id AS threadId, s.title,
+    ${v7 ? 'l.package_id AS packageId,' : ''}
     NULLIF(s.author, '') AS author, s.source_url AS sourceUrl, s.primary_category_id AS categoryId,
     s.last_update_attempt_at AS lastUpdateAttemptAt, s.last_update_success_at AS lastUpdateSuccessAt,
     COUNT(e.post_id) AS total, COUNT(c.id) AS downloaded,
     COALESCE(SUM(e.post_id IS NOT NULL AND ${read} = 0), 0) AS unread FROM stories s
+    ${v7 ? publicationJoin : ''}
     LEFT JOIN threadmark_entries e ON e.story_id = s.id AND e.currently_listed = 1
-    LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id AND (${available})
-    WHERE s.source IN ('fixture', 'spacebattles')`;
+    LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id AND (${available}) ${v7 ? 'AND c.id = e.chapter_id' : ''}
+    WHERE (${legacy} ${v7 ? 'OR (' + published + ')' : ''})`;
+  };
+  function summary(row: StorySummary): StorySummary {
+    if (row.source !== 'epub') delete row.packageId;
+    return row;
+  }
   return {
     ...createManagementRepository(db, write),
     ...createImageRepository(db, write),
     async listStories(): Promise<StorySummary[]> {
-      return db.getAllAsync(`${storySelect(await readColumn(), await availableBody(db))} GROUP BY s.id ORDER BY s.title, s.id`);
+      return (await db.getAllAsync<StorySummary>(`${await storySelect()} GROUP BY s.id ORDER BY s.title, s.id`)).map(summary);
     },
     async getStory(id: string): Promise<StorySummary | null> {
-      return db.getFirstAsync(`${storySelect(await readColumn(), await availableBody(db))} AND s.id = ? GROUP BY s.id`, id);
+      const row = await db.getFirstAsync<StorySummary>(`${await storySelect()} AND s.id = ? GROUP BY s.id`, id);
+      return row && summary(row);
     },
     async listContents(id: string): Promise<StoryContentsEntry[]> {
+      const v7 = await hasManifestIds(db);
       const rows = await db.getAllAsync<Omit<StoryContentsEntry, 'downloaded' | 'isRead'> & { downloaded: number; isRead: number }>(
-        `SELECT ${await hasManifestIds(db) ? 'e.chapter_id' : "s.id || ':post:' || e.post_id"} AS id, e.post_id AS postId, e.title, e.position,
+        `SELECT ${v7 ? 'e.chapter_id' : "s.id || ':post:' || e.post_id"} AS id, e.post_id AS postId, e.title, e.position,
+          ${v7 ? 'r.role,' : ''}
           e.source_url AS sourceUrl, c.id IS NOT NULL AS downloaded, ${await readColumn()} AS isRead
          FROM threadmark_entries e JOIN stories s ON s.id = e.story_id
+         ${v7 ? publicationJoin + ' ' + resourceJoin : ''}
          LEFT JOIN chapters c ON c.story_id = e.story_id AND c.post_id = e.post_id AND (${await availableBody(db)})
-         WHERE e.story_id = ? AND s.source IN ('fixture', 'spacebattles') AND e.currently_listed = 1 ORDER BY e.position`, id);
-      return rows.map((row) => ({ ...row, downloaded: Boolean(row.downloaded), isRead: Boolean(row.isRead) }));
+         ${v7 ? 'AND c.id = e.chapter_id' : ''}
+         WHERE e.story_id = ? AND (${legacy} ${v7 ? `OR (${published} AND ${spine} AND r.story_id IS NOT NULL)` : ''})
+         AND e.currently_listed = 1 ORDER BY e.position`, id);
+      return rows.map(({ role, ...row }) => ({ ...row, ...(role ? { role } : {}), downloaded: Boolean(row.downloaded), isRead: Boolean(row.isRead) }));
     },
     async listSavedUnlisted(id: string): Promise<StoryContentsEntry[]> {
       const rows = await db.getAllAsync<Omit<StoryContentsEntry, 'downloaded' | 'isRead'> & { isRead: number }>(
@@ -300,7 +329,7 @@ export function createRepository(db: SqlDatabase) {
       if ((version?.user_version ?? 0) >= 3) {
         return db.getAllAsync(`SELECT c.id, e.title, e.position FROM chapters c JOIN threadmark_entries e
           ON e.story_id = c.story_id AND e.post_id = c.post_id WHERE e.currently_listed = 1 AND (${await availableBody(db)})
-          AND c.story_id IN (SELECT id FROM stories WHERE source IN ('fixture','spacebattles'))
+          AND ${visibleChapter(version?.user_version === 7)}
           ${story ? 'AND c.story_id = ?' : ''} ORDER BY e.position, c.id`, ...(story ? [story] : []));
       }
       // S2A's deliberately isolated v1 has no manifest table.
@@ -308,9 +337,18 @@ export function createRepository(db: SqlDatabase) {
         : db.getAllAsync('SELECT id, title, position FROM chapters ORDER BY position, id');
     },
     async getChapter(id: string): Promise<Chapter | null> {
-      const row = await db.getFirstAsync<ChapterRow>(`SELECT * FROM chapters WHERE id = ? AND story_id IN
-        (SELECT id FROM stories WHERE source IN ('fixture','spacebattles')) AND (${await availableBody(db, 'chapters')})`, id);
+      const v7 = await hasManifestIds(db);
+      const row = await db.getFirstAsync<ChapterRow & { package_id?: string; metadata_json?: string }>(
+        `SELECT c.* ${v7 ? ',p.package_id,p.metadata_json' : ''} FROM chapters c
+         ${v7 ? 'LEFT JOIN local_imports p ON p.story_id = c.story_id' : ''}
+         WHERE c.id = ? AND ${visibleChapter(v7)} AND (${await availableBody(db)})`, id);
+      let language = '';
+      if (row?.metadata_json) {
+        try { const value = JSON.parse(row.metadata_json).language; if (typeof value === 'string') language = value; }
+        catch { /* Damaged optional metadata must not block reading saved text. */ }
+      }
       return row && { id: row.id, storyId: row.story_id, title: row.title, position: row.position,
+        ...(row.package_id ? { epub: { packageId: row.package_id, language } } : {}),
         html: row.html, contentHash: row.content_hash, sanitizerVersion: row.sanitizer_version,
         blockIds: JSON.parse(row.block_ids), links: JSON.parse(row.links) };
     },
@@ -325,7 +363,7 @@ export function createRepository(db: SqlDatabase) {
           e.currently_listed AS currentlyListed FROM reading_positions p
           JOIN chapters c ON c.id = p.chapter_id JOIN stories s ON s.id = c.story_id
           JOIN threadmark_entries e ON e.story_id = c.story_id AND e.post_id = c.post_id
-          WHERE s.source IN ('fixture', 'spacebattles') AND (${await availableBody(db)}) ${story ? 'AND s.id = ?' : ''}
+          WHERE ${visibleChapter(await hasManifestIds(db))} AND (${await availableBody(db)}) ${story ? 'AND s.id = ?' : ''}
           ORDER BY p.updated_at DESC, c.id LIMIT 1`, ...(story ? [story] : []));
       return row ? { ...row, currentlyListed: Boolean(row.currentlyListed) } : null;
     },
@@ -336,11 +374,11 @@ export function createRepository(db: SqlDatabase) {
       return db.getFirstAsync(`SELECT e.position, (SELECT COUNT(*) FROM threadmark_entries n
         WHERE n.story_id = e.story_id AND n.currently_listed = 1) AS total
         FROM chapters c JOIN threadmark_entries e ON e.story_id = c.story_id AND e.post_id = c.post_id
-        WHERE c.id = ? AND e.currently_listed = 1 AND (${await availableBody(db)})`, id);
+        WHERE c.id = ? AND e.currently_listed = 1 AND ${visibleChapter(version?.user_version === 7)} AND (${await availableBody(db)})`, id);
     },
     async getLastChapter(): Promise<string | null> {
       const row = await db.getFirstAsync<{ chapter_id: string }>(`SELECT p.chapter_id FROM reading_positions p
-        JOIN chapters c ON c.id = p.chapter_id JOIN stories s ON s.id = c.story_id WHERE s.source IN ('fixture', 'spacebattles') AND (${await availableBody(db)}) ORDER BY p.updated_at DESC LIMIT 1`);
+        JOIN chapters c ON c.id = p.chapter_id WHERE ${visibleChapter(await hasManifestIds(db))} AND (${await availableBody(db)}) ORDER BY p.updated_at DESC LIMIT 1`);
       return row?.chapter_id ?? null;
     },
     async saveLocator(locator: Locator): Promise<void> {
