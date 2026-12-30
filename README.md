@@ -1,6 +1,8 @@
 # Stowaway
 
-**M2.2 adds [iPhone backup export to Files](docs/M2_2_iPhone_Backup_Export.md)** in the internal personal app. At the bottom of the Library choose **Back Up Library → Create Backup**, then choose a private folder. Backups are unencrypted. This change awaits device testing and is absent from the M1b.4 build. On-device restore is still ahead.
+**M2.3 adds [iPhone backup preview](docs/M2_3_iPhone_Backup_Preview.md)** in the internal personal app. At the bottom of the Library choose **Preview Backup → Choose Backup from Files** to check a trusted `.stowaway` file and see counts. The preview leaves your Library unchanged. Restore is still ahead.
+
+**M2.2 [iPhone backup export to Files](docs/M2_2_iPhone_Backup_Export.md) merged in [PR #23](https://github.com/owencchapman24/stowaway/pull/23).** Choose **Back Up Library → Create Backup**, then choose a private folder. Backups are unencrypted. Export and preview await device testing and are absent from the M1b.4 build.
 
 **M2.1 merged in [PR #22](https://github.com/owencchapman24/stowaway/pull/22).** [Library backup and isolated restore](docs/M2_1_Library_Backup.md) covers the combined SpaceBattles and EPUB Library.
 

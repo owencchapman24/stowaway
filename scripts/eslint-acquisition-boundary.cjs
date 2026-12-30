@@ -17,6 +17,8 @@ const protectedModules = new Set([
   'backup/native',
   'backup/export',
   'backup/library',
+  'backup/preview',
+  'backup/preview-storage',
 ]);
 
 function staticString(node) {

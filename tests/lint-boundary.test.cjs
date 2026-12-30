@@ -23,6 +23,8 @@ const implementations = [
   ['backup/native', 'libraryBackup'],
   ['backup/export', 'createBackupExport'],
   ['backup/library', 'stageLibraryBackup'],
+  ['backup/preview', 'previewBackup'],
+  ['backup/preview-storage', 'allocatePreview'],
 ];
 
 const denied = [

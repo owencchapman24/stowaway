@@ -46,6 +46,8 @@ export interface BackupStage {
   files: StageFiles;
   /** Include foreign and hidden entries. Never clear an existing root to satisfy this check. */
   documentsEmpty(): boolean;
+  /** Mark a disposable allocation only after both emptiness checks have passed. */
+  claim?(): void;
   /** Close and discard only this allocation, including any uncommitted files. */
   discard(): Promise<void>;
 }
@@ -62,13 +64,15 @@ export async function stageLibraryBackup(source: BackupSource, allocate: () => P
     ensure(manifest.length === header.length && header.every((field, i) => manifest[i] === field), 'version');
     checkAbort(signal);
     const stage = await allocate();
-    const { db, files } = stage;
+    const { db } = stage;
     if ((await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version !== 0 ||
         await db.getFirstAsync('SELECT 1 FROM sqlite_master LIMIT 1') ||
         !stage.documentsEmpty()) {
       throw new BackupError('occupied');
     }
     owned = stage;
+    stage.claim?.();
+    const { files } = stage;
     checkAbort(signal);
     await migrate(db);
     await serializeWrites(db)(async (tx) => {

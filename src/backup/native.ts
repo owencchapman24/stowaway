@@ -9,6 +9,8 @@ import { isAttemptId } from '../storage/epub-validation';
 import { assetPath } from '../storage/local-files';
 import { openNativeLibrary } from '../storage/native-library';
 import { createBackupExport, type TemporaryBackup } from './export';
+import { previewBackup, type PreviewPhase, type PreviewResult } from './preview';
+import { allocatePreview, clearPreviews } from './preview-storage';
 import { bounds, ensure } from './stream';
 
 const allowed = () => Platform.OS === 'ios' && BUILD_AUDIENCE === 'internal-personal';
@@ -155,8 +157,55 @@ function temporary(): TemporaryBackup {
   };
 }
 
-export const libraryBackup = createBackupExport({
+const exporter = createBackupExport({
   allowed, foreground, temporary, cleanup,
   available: () => Paths.availableDiskSpace,
   async library() { return { db: (await openNativeLibrary()).db, open }; },
 });
+
+// Serialize the two Files flows through dismissal and cleanup. Preview never opens
+// the normal Library and needs no reservation on the reader or the normal writer.
+let busy = false;
+export const libraryBackup: typeof exporter = {
+  cleanup: () => !busy && exporter.cleanup(),
+  async run(signal, progress) {
+    if (busy) return { status: 'busy', cleanupPending: false };
+    busy = true;
+    try { return await exporter.run(signal, progress); }
+    finally { busy = false; }
+  },
+};
+
+const active = () => allowed() && foreground();
+async function pick(signal: AbortSignal) {
+  if (signal.aborted || !active()) return null;
+  let file;
+  try {
+    // Use the throwing overload. The options overload also maps provider errors to cancellation.
+    file = await File.pickFileAsync(undefined, '*/*');
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === 'ERR_FILE_PICKING_CANCELLED') return null;
+    throw error;
+  }
+  await waitForDismissal(signal);
+  if (signal.aborted || !active()) return null;
+  ensure(file instanceof File && file.exists && file.uri.startsWith('file://'), 'selection');
+  // Preview checks the archive limit before its first read. We own only the read handle.
+  return read(file, Number.MAX_SAFE_INTEGER);
+}
+
+export const libraryPreview = {
+  cleanup() {
+    if (busy || !active()) return false;
+    try { return clearPreviews(); } catch { return false; }
+  },
+  async run(signal: AbortSignal, progress: (phase: PreviewPhase) => void): Promise<PreviewResult> {
+    if (!allowed()) return { status: 'unavailable', cleanupPending: false };
+    if (busy) return { status: 'busy', cleanupPending: false };
+    busy = true;
+    try {
+      return await previewBackup({ active, pick, allocate: allocatePreview, available: () => Paths.availableDiskSpace },
+        signal, progress);
+    } finally { busy = false; }
+  },
+};

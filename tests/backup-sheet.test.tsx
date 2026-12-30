@@ -3,8 +3,9 @@ import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { router } from 'expo-router';
 import Library from '../src/app/index';
 import type { ExportPhase, ExportResult } from '../src/backup/export';
+import type { PreviewResult } from '../src/backup/preview';
 import * as audience from '../src/config/build-audience';
-import { libraryBackup } from '../src/sources/native-operations';
+import { libraryBackup, libraryPreview } from '../src/sources/native-operations';
 import { useStorage } from '../src/storage/context';
 import { retainedPress } from './ui-helpers';
 
@@ -14,23 +15,37 @@ jest.mock('expo-router', () => {
 });
 jest.mock('../src/config/build-audience', () => ({ __esModule: true, BUILD_AUDIENCE: 'internal-personal' }));
 jest.mock('../src/storage/context', () => ({ useStorage: jest.fn() }));
-jest.mock('../src/sources/native-operations', () => ({ libraryBackup: { run: jest.fn(), cleanup: jest.fn() } }));
+jest.mock('../src/sources/native-operations', () => ({
+  libraryBackup: { run: jest.fn(), cleanup: jest.fn() }, libraryPreview: { run: jest.fn(), cleanup: jest.fn() },
+}));
 const originalOS = Platform.OS;
 const press = (label: string) => fireEvent.press(screen.getByLabelText(label));
 const run = jest.mocked(libraryBackup.run);
 const saved = { status: 'saved', name: 'Stowaway-sample.stowaway', bytes: 4096, cleanupPending: false } as const;
 
-beforeEach(() => {
-  jest.clearAllMocks();
-  Object.assign(Platform, { OS: 'ios' });
-  Object.assign(audience, { BUILD_AUDIENCE: 'internal-personal' });
-  jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
+beforeAll(() => {
   jest.mocked(useStorage).mockReturnValue({
     repository: { listStories: async () => [], getContinueReading: async () => null },
     imageWarning: null,
   } as unknown as ReturnType<typeof useStorage>);
+  // Load React Native's lazy FlatList modules before timing the individual audience checks.
+  const warm = render(<Library />);
+  warm.unmount();
 });
-afterEach(() => { jest.restoreAllMocks(); Object.assign(Platform, { OS: originalOS }); });
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.clearAllMocks();
+  Object.assign(Platform, { OS: 'ios' });
+  Object.assign(audience, { BUILD_AUDIENCE: 'internal-personal' });
+  jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
+});
+afterEach(async () => {
+  // Flush FlatList's deferred cell updates within React's test boundary.
+  await act(async () => { jest.runOnlyPendingTimers(); });
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+  Object.assign(Platform, { OS: originalOS });
+});
 
 async function open() {
   const view = render(<Library />);
@@ -69,6 +84,8 @@ test.each([['public', 'ios'], ['unconfigured', 'ios'], ['internal-personal', 'an
     render(<Library />);
     await waitFor(() => expect(screen.getByText('No stories yet')).toBeTruthy());
     expect(screen.queryByLabelText('Back Up Library')).toBeNull();
+    expect(screen.queryByLabelText('Preview Backup')).toBeNull();
+    expect(libraryPreview.run).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -118,4 +135,73 @@ test('a failed readback warns about a possible partial file and offers scoped cl
   run.mockResolvedValueOnce(saved);
   press('Create backup');
   await waitFor(() => expect(screen.getByText('Backup saved and verified')).toBeTruthy());
+});
+
+const preview = jest.mocked(libraryPreview.run);
+const verified: PreviewResult = { status: 'verified', cleanupPending: false, bytes: 4096,
+  counts: { stories: 1, editions: 2, listed: 18, available: 17, readCount: 7,
+    positions: 6, unlisted: 1, images: 4, reading: 1, style: 1 } };
+
+async function openPreview() {
+  const view = render(<Library />);
+  await waitFor(() => expect(screen.getByLabelText('Preview Backup')).toBeEnabled());
+  const other = retainedPress('Back Up Library');
+  press('Preview Backup');
+  act(other);
+  expect(screen.queryByLabelText('Create backup')).toBeNull();
+  expect(screen.getByText('Choose a backup you trust')).toBeTruthy();
+  expect(screen.getByText(/unencrypted/)).toBeTruthy();
+  expect(preview).not.toHaveBeenCalled();
+  return view;
+}
+
+test('shows verified counts, warns of replacement and forgets them immediately on a fresh choice', async () => {
+  await openPreview();
+  preview.mockResolvedValueOnce(verified);
+  press('Choose backup from Files');
+  await waitFor(() => expect(screen.getByText('Backup checked')).toBeTruthy());
+  expect(screen.getByText(/Your Library is unchanged/)).toBeTruthy();
+  expect(screen.getByText(/replace your entire Library/)).toBeTruthy();
+  expect(screen.getByLabelText('Chapters available offline, 17 of 18')).toBeTruthy();
+  expect(screen.getByLabelText('Chapters marked Read, 7 of 18')).toBeTruthy();
+  expect(screen.getByLabelText('Settings, Reader · App Style')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /restore/i })).toBeNull();
+  preview.mockResolvedValueOnce({ status: 'invalid', cleanupPending: true });
+  press('Choose another backup');
+  expect(screen.queryByText('Backup checked')).toBeNull();
+  await waitFor(() => expect(screen.getByText(/Couldn’t verify this backup/)).toBeTruthy());
+  expect(screen.queryByText('17 of 18')).toBeNull();
+  expect(screen.getByText(/temporary preview may remain/)).toBeTruthy();
+  jest.mocked(libraryPreview.cleanup).mockReturnValueOnce(true);
+  press('Clear temporary previews');
+  expect(screen.getByText(/Temporary previews cleared/)).toBeTruthy();
+  expect(libraryBackup.cleanup).not.toHaveBeenCalled();
+  press('Close preview backup');
+  expect(screen.getByLabelText('Back Up Library')).toBeEnabled();
+});
+
+test.each(['button', 'background', 'unmount'])('preview ignores double taps and late completion after %s', async how => {
+  const view = await openPreview();
+  let finish!: (value: PreviewResult) => void;
+  preview.mockImplementationOnce(async (_, progress) => {
+    progress('validating');
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const choose = retainedPress('Choose backup from Files'), clear = retainedPress('Clear temporary previews');
+  act(() => { choose(); choose(); clear(); });
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(libraryPreview.cleanup).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText('Close preview backup')).toBeNull();
+  const signal = preview.mock.calls[0]![0];
+  state('inactive');
+  expect(signal.aborted).toBe(false);
+  if (how === 'button') press('Cancel preview');
+  else if (how === 'background') state('background');
+  else view.unmount();
+  expect(signal.aborted).toBe(true);
+  await act(async () => { finish(verified); });
+  if (how !== 'unmount') {
+    expect(screen.getByText(/Preview cancelled/)).toBeTruthy();
+    expect(screen.queryByText('Backup checked')).toBeNull();
+  }
 });

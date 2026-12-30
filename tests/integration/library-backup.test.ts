@@ -6,6 +6,7 @@ import { createBackupExport, type ExportPhase } from '../../src/backup/export';
 import { acquireStory, beginLibraryWork, isStoryBusy, withLocalStoryWrite } from '../../src/importing/ownership';
 import { tmpdir } from 'node:os';
 import { exportLibraryBackup, stageLibraryBackup } from '../../src/backup/library';
+import { previewCounts } from '../../src/backup/preview';
 import { bounds, type BackupSource } from '../../src/backup/stream';
 import { checkStoredContent, prepareContent, sanitize, SANITIZER_VERSION } from '../../src/content/sanitize';
 import { epubBookId, epubChapterId } from '../../src/domain/epub';
@@ -149,6 +150,8 @@ test('round-trips a WAL library and only its durable files into an independent, 
   try { await stageLibraryBackup(stream, async () => stage); } finally { stream.close(); }
   expect(stage.discard).not.toHaveBeenCalled();
   expect(await exportBytes(stage)).toEqual(archive);
+  expect(await previewCounts(stage.db)).toEqual({ stories: 1, editions: 1, listed: 5, available: 3,
+    readCount: 1, unlisted: 1, positions: 1, images: 2, reading: 1, style: 1 });
   expect(await ownedDirectory(stage.files, packageId)).toBe(true);
   expect(stage.local.list('epub')).toEqual([packageId]);
   expect(stage.local.list('epub/' + packageId)).toHaveLength(3);
@@ -255,6 +258,7 @@ test('the iPhone kit keeps separate progress for matching titles and all 300 wat
   const stage = library('kit');
   await stageLibraryBackup(input(await exportBytes()), async () => stage);
   expect(stage.local.list('epub')).toHaveLength(3);
+  expect(await previewCounts(stage.db)).toMatchObject({ editions: 3, listed: 306, available: 306, readCount: 3, positions: 1 });
   for (const key of [id, other, log]) {
     expect(await stage.repo.listContents(key)).toEqual(await live.repo.listContents(key));
   }
@@ -279,6 +283,7 @@ test('a removed reading copy stays removed and restores from its staged private 
   expect(await stage.repo.getChapter(section)).toBeNull();
   expect(await stage.repo.getContinueReading(id)).toBeNull();
   expect(await stage.repo.getStory(id)).toMatchObject({ downloaded: 0, unread: 2 });
+  expect(await previewCounts(stage.db)).toMatchObject({ editions: 1, listed: 3, available: 0, readCount: 1, images: 0, positions: 1 });
   unlinkSync(join(root, 'selection.epub'));
   // Removing the reading copy rotates the package. Pre-removal confirmations must stay stale.
   expect(await stage.importer.manage(target, 'restore-copy')).toMatchObject({ status: 'failed' });
