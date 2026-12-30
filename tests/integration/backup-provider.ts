@@ -7,7 +7,7 @@ export const Paths = {
   join: (...parts: string[]) => parts.join('/'),
   info: (uri: string) => ({ exists: directories.has(uri) || files.has(uri) }),
 };
-export const FileMode = { ReadOnly: 'r', WriteOnly: 'w' };
+export const FileMode = { ReadOnly: 'r', WriteOnly: 'w', ReadWrite: 'rw' };
 export const picked = 'file:///private-folder';
 export const copied = jest.fn<(void | Promise<void>), [string]>();
 export function reset() {
@@ -15,6 +15,7 @@ export function reset() {
   directories.add(picked); directories.add(Paths.cache); directories.add(Paths.document);
   Paths.availableDiskSpace = 2 ** 30;
   copied.mockReset();
+  File.pickFileAsync.mockReset();
   Directory.pickDirectoryAsync.mockReset().mockResolvedValue(new Directory(picked));
 }
 class Item {
@@ -70,12 +71,14 @@ export class File extends Item {
       offset: 0,
       get size() { return files.get(key)?.length; },
       readBytes(n: number) {
-        if (mode !== 'r' || n > 65536) throw Error('read');
+        if ((mode !== 'r' && mode !== 'rw') || n > 65536) throw Error('read');
         return files.get(key)!.subarray(this.offset, this.offset += n);
       },
       writeBytes(bytes: Uint8Array) {
-        if (mode !== 'w' || bytes.length > 65536) throw Error('write');
+        if ((mode !== 'w' && mode !== 'rw') || bytes.length > 65536) throw Error('write');
+        if (mode === 'rw' && this.offset !== files.get(key)!.length) throw Error('non-append');
         files.set(key, Buffer.concat([files.get(key)!, bytes]));
+        this.offset += bytes.length;
       },
       close() { if (!handles.delete(key)) throw Error('double close'); },
     };
