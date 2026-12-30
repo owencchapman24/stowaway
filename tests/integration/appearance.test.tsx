@@ -10,6 +10,7 @@ import { openStorage } from '../../src/storage/native';
 import { migrate } from '../../src/storage/migrations';
 import { createRepository } from '../../src/storage/repository';
 import { profiles } from '../../src/ui/theme';
+import { beginLibrarySnapshot } from '../../src/importing/ownership';
 import { hostSqlite } from './host-sqlite';
 
 jest.mock('../../src/storage/native', () => ({ openStorage: jest.fn() }));
@@ -115,12 +116,28 @@ test('reading COMMIT-then-reject holds settlement until authoritative readback c
   act(() => { write = reading.changePreferences(nextReading).then(() => { settled = true; }); });
   await waitFor(() => expect(readback).toHaveBeenCalledTimes(1));
   expect(settled).toBe(false); expect(reading.preferences).toEqual(previousReading);
+  expect(beginLibrarySnapshot()).toBeNull();
   expect(await getPreferences()).toEqual(nextReading);
   await act(async () => { release(); await write; });
   expect(settled).toBe(true); expect(reading.preferences).toEqual(nextReading);
   expect(reading.appStyle).toBe('stowaway');
   view.unmount(); render(<StorageProvider><ReadingProbe /></StorageProvider>); await act(async () => {});
   expect(reading.preferences).toEqual(nextReading);
+});
+
+test('a Library snapshot blocks new settings writes and releases both controls on completion', async () => {
+  render(<StorageProvider><ReadingProbe /></StorageProvider>); await act(async () => {});
+  const release = beginLibrarySnapshot();
+  expect(release).toBeTruthy();
+  try {
+    await expect(reading.changePreferences(nextReading)).rejects.toThrow('Library backup in progress.');
+    await expect(reading.changeAppStyle('classic')).rejects.toThrow('Library backup in progress.');
+    expect(await repo.getPreferences()).toEqual(previousReading);
+    expect(await repo.getAppStyle()).toBe('stowaway');
+  } finally { release?.(); }
+  await act(async () => { await reading.changePreferences(nextReading); await reading.changeAppStyle('classic'); });
+  expect(await repo.getPreferences()).toEqual(nextReading);
+  expect(await repo.getAppStyle()).toBe('classic');
 });
 
 test('reading rollback rejects after readback, keeps prior preferences and permits a normal retry', async () => {

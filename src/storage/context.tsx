@@ -6,6 +6,13 @@ import { normalizePreferences } from '../domain/preferences';
 import { AppStyleContext, useTheme } from '../ui/theme';
 import { openStorage } from './native';
 import type { Repository } from './repository';
+import { beginLibraryWork } from '../importing/ownership';
+
+async function saveSetting(work: () => Promise<void>) {
+  const release = beginLibraryWork();
+  if (!release) throw new Error('Library backup in progress.');
+  try { await work(); } finally { release(); }
+}
 
 interface StorageContext {
   repository: Repository;
@@ -37,7 +44,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
       : <><ActivityIndicator color={theme.accent} /><Text style={{ color: theme.textPrimary }}>Opening local library…</Text></>}
   </View>;
   return <AppStyleContext.Provider value={appStyle}><Context.Provider value={{ ...storage, preferences, appStyle,
-    changeAppStyle: async (value) => {
+    changeAppStyle: (value) => saveSetting(async () => {
       try { await storage.repository.saveAppStyle(value); }
       catch (error) {
         // A driver may reject after COMMIT. Keep the caller's write gate held
@@ -48,7 +55,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         return;
       }
       setAppStyle(value);
-    }, changePreferences: async (value) => {
+    }), changePreferences: (value) => saveSetting(async () => {
       const next = normalizePreferences(value);
       try { await storage.repository.savePreferences(next); }
       catch (error) {
@@ -61,7 +68,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         return;
       }
       setPreferences(next);
-    } }}>{children}</Context.Provider></AppStyleContext.Provider>;
+    }) }}>{children}</Context.Provider></AppStyleContext.Provider>;
 }
 
 export function useStorage(): StorageContext {

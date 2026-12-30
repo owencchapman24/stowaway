@@ -8,6 +8,8 @@ export class ReadCompletion {
 
   constructor(private readonly save: () => Promise<void>) {}
 
+  get pendingSave() { return this.inFlight; }
+
   request(): Promise<void> {
     this.requested = true;
     return this.flush();

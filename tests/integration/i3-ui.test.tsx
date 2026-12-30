@@ -22,6 +22,7 @@ import { prepareContent } from '../../src/content/sanitize';
 import { updateNativeStory } from '../../src/importing/native';
 import { downloadNativeImages } from '../../src/images/native';
 import { retainedPress } from '../ui-helpers';
+import { beginLibrarySnapshot } from '../../src/importing/ownership';
 import { hostSqlite } from './host-sqlite';
 import type { Chapter, Preferences, StoryMetadata } from '../../src/domain/types';
 import type { UpdateResult } from '../../src/importing/import-story';
@@ -109,6 +110,36 @@ function acknowledge(script: string) {
   if (handoffId) send('quiesced', { handoffId });
   else if (script.includes('.flush()')) send('flushed');
 }
+
+describe('Library snapshot after a reader closes', () => {
+  let view: Awaited<ReturnType<typeof readyReader>>, save: ReturnType<typeof gate>, read: ReturnType<typeof gate>;
+  // Isolate the cold React Native render from the time allowed for settlement.
+  beforeEach(async () => {
+    save = gate(); read = gate();
+    const writeLocator = repo.saveLocator, markRead = repo.markChapterRead;
+    jest.spyOn(repo, 'saveLocator').mockImplementation(async (value) => { await save.promise; await writeLocator(value); });
+    jest.spyOn(repo, 'markChapterRead').mockImplementation(async (value) => { await read.promise; await markRead(value); });
+    view = await readyReader();
+  }, 15_000);
+
+  test.each(['locator', 'Read'])('waits for both saves when %s finishes first', async (first) => {
+    const locator = savedPassage();
+    expect(beginLibrarySnapshot()).toBeNull();
+    act(() => { send('position', { locator, reason: 'flush' }); send('read-end'); });
+    view.unmount();
+    expect(beginLibrarySnapshot()).toBeNull();
+    await act(async () => { (first === 'locator' ? save : read).release(); });
+    expect(await repo.getLocator(chapter.id)).toEqual(first === 'locator' ? locator : null);
+    expect((await repo.listContents(id))[1]?.isRead).toBe(first === 'Read');
+    expect(beginLibrarySnapshot()).toBeNull();
+    await act(async () => { (first === 'locator' ? read : save).release(); });
+    expect(await repo.getLocator(chapter.id)).toEqual(locator);
+    expect((await repo.listContents(id))[1]?.isRead).toBe(true);
+    const finish = beginLibrarySnapshot();
+    expect(finish).toBeTruthy();
+    finish?.();
+  });
+});
 
 // Each case combines a 700 ms handoff timeout, real SQLite rollback/recovery
 // and a cold UI render, so allow bounded CI wall time for this family only.

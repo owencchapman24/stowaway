@@ -20,6 +20,9 @@ const implementations = [
   ['sources/spacebattles/request', 'RequestClient'],
   ['storage/management-native', 'manageNativeStory'],
   ['storage/native-library', 'openNativeLibrary'],
+  ['backup/native', 'libraryBackup'],
+  ['backup/export', 'createBackupExport'],
+  ['backup/library', 'stageLibraryBackup'],
 ];
 
 const denied = [

@@ -79,10 +79,10 @@ export class PositionSession {
     } else await this.writes;
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
     this.ready = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    void this.flush().catch(this.onError);
+    return this.flush().catch(this.onError);
   }
 }

@@ -4,6 +4,25 @@ export class ImportFailure extends Error {
 // Across screens and repository handles, released only after all commits settle.
 const activeStories = new Set<string>();
 const localWrites = new Map<string, number>();
+let otherWork = 0;
+let snapshot = false;
+
+/** Readers, settings and EPUB operations without a known story may overlap each other. */
+export function beginLibraryWork() {
+  if (snapshot) return null;
+  otherWork++;
+  let held = true;
+  return () => { if (held) { held = false; otherWork--; } };
+}
+
+/** Admit a snapshot only between operations. Never interrupt an accepted save or import. */
+export function beginLibrarySnapshot() {
+  if (snapshot || otherWork || activeStories.size || localWrites.size) return null;
+  snapshot = true;
+  changed();
+  let held = true;
+  return () => { if (held) { held = false; snapshot = false; changed(); } };
+}
 const settledListeners = new Set<(id: string) => void>();
 /** Source/image/management settlement, distinct from local reader writes. */
 export function subscribeStorySettled(listener: (id: string) => void) {
@@ -11,7 +30,7 @@ export function subscribeStorySettled(listener: (id: string) => void) {
   return () => { settledListeners.delete(listener); };
 }
 const listeners = new Set<() => void>();
-export function isStoryBusy(id: string) { return activeStories.has(id) || localWrites.has(id); }
+export function isStoryBusy(id: string) { return snapshot || activeStories.has(id) || localWrites.has(id); }
 export function subscribeStoryOperations(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
@@ -27,7 +46,7 @@ export function acquireStory(id: string): () => void {
 
 /** Local reader writes may queue together, but cannot overlap a source/management owner. */
 export async function withLocalStoryWrite<T>(id: string, work: () => Promise<T>): Promise<T> {
-  if (activeStories.has(id)) throw new ImportFailure('busy', 'This story has another operation running. Please retry after it finishes.');
+  if (snapshot || activeStories.has(id)) throw new ImportFailure('busy', 'This story has another operation running. Please retry after it finishes.');
   localWrites.set(id, (localWrites.get(id) ?? 0) + 1);
   changed();
   try { return await work(); }

@@ -1,6 +1,8 @@
 # Stowaway
 
-**M2.1 is in local development.** [Library backup and isolated restore](docs/M2_1_Library_Backup.md) covers the combined SpaceBattles and EPUB Library. The current code rebuilds a separate test library. Files controls and replacement of live iPhone data are still ahead.
+**M2.2 adds [iPhone backup export to Files](docs/M2_2_iPhone_Backup_Export.md)** in the internal personal app. At the bottom of the Library choose **Back Up Library → Create Backup**, then choose a private folder. Backups are unencrypted. This change awaits device testing and is absent from the M1b.4 build. On-device restore is still ahead.
+
+**M2.1 merged in [PR #22](https://github.com/owencchapman24/stowaway/pull/22).** [Library backup and isolated restore](docs/M2_1_Library_Backup.md) covers the combined SpaceBattles and EPUB Library.
 
 **M1b.4 passed all three guided iPhone rounds**, as reported by Owen. The checks covered illustrated EPUB reading, two offline restarts, duplicate detection, separate editions, reading-copy restoration and a cancelled import followed by a successful 300-section retry. See the [iPhone results and unverified cases](docs/M1b4_iPhone_Acceptance.md#evidence-record). Run `npm run epub:iphone` to recreate the three original test books and transfer ZIP.
 

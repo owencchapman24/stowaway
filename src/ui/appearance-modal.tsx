@@ -5,8 +5,8 @@ import type { AppStyle } from '../domain/types';
 import { AppText, Button, InlineBanner, uiStyles } from './components';
 import { useTheme } from './theme';
 
-export function AppearanceModal({ visible, title, onClose, children, dismissOnBackdrop = false, readerSheet = false }: {
-  visible: boolean; title: string; onClose(): void; children: ReactNode; dismissOnBackdrop?: boolean; readerSheet?: boolean;
+export function AppearanceModal({ visible, title, onClose, children, dismissOnBackdrop = false, readerSheet = false, busy = false }: {
+  visible: boolean; title: string; onClose(): void; children: ReactNode; dismissOnBackdrop?: boolean; readerSheet?: boolean; busy?: boolean;
 }) {
   const theme = useTheme();
   const { height, fontScale } = useWindowDimensions();
@@ -38,7 +38,7 @@ export function AppearanceModal({ visible, title, onClose, children, dismissOnBa
         <ScrollView key={title} style={readerSheet ? { flexShrink: 1 } : undefined} contentContainerStyle={{ padding: 20, gap: 20 }}>
           {!readerSheet && headingText}
           {children}
-          {!readerSheet && done}
+          {!readerSheet && !busy && done}
         </ScrollView>
       </SafeAreaView>
     </View>

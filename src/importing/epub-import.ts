@@ -5,7 +5,7 @@ import type { Seekable } from '../epub-spike/zip';
 import type { SqlDatabase } from '../storage/database';
 import { createEpubStorage } from '../storage/epub';
 import type { EpubAction, EpubReplacement, SavedEdition } from '../storage/epub-maintenance';
-import { acquireStory, ImportFailure } from './ownership';
+import { acquireStory, beginLibraryWork, ImportFailure } from './ownership';
 import { attemptDirectory, imagePath, isAttemptId, originalPath, verifyOriginal } from '../storage/epub-validation';
 import { checkSelection, copyOriginal, ImportFileError, markOwned, ownedDirectory, removeOwned, reserve, retainImage, type EpubFiles } from './epub-files';
 
@@ -183,7 +183,8 @@ export function createEpubImporter(db: SqlDatabase, files: EpubFiles) {
   }
   return {
     async selectAndImport(signal?: AbortSignal, progress?: Progress): Promise<EpubImportResult> {
-      if (running) return { status: 'busy', cleanupPending: false };
+      const release = !running && beginLibraryWork();
+      if (!release) return { status: 'busy', cleanupPending: false };
       running = true;
       try {
         checkAbort(signal);
@@ -194,7 +195,7 @@ export function createEpubImporter(db: SqlDatabase, files: EpubFiles) {
         return await importSelection(storage, files, source, signal, progress);
       } catch (error) {
         return { ...failed(error, signal, 'io'), cleanupPending: false };
-      } finally { running = false; }
+      } finally { running = false; release(); }
     },
 
     async manage(input: SavedEdition, action: EpubAction, options: {
@@ -230,6 +231,8 @@ export function createEpubImporter(db: SqlDatabase, files: EpubFiles) {
     },
 
     async recover(onlyId?: string): Promise<RecoveryResult> {
+      const release = beginLibraryWork();
+      if (!release) return { removed: 0, pending: true };
       const result = { removed: 0, pending: false };
       try {
         const staged = new Set(await storage.privateAttempts());
@@ -262,6 +265,7 @@ export function createEpubImporter(db: SqlDatabase, files: EpubFiles) {
           finally { active.delete(id); }
         }
       } catch { result.pending = true; }
+      finally { release(); }
       return result;
     },
   };
