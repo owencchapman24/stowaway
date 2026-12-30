@@ -86,7 +86,7 @@ export function BackupSheet({ onClose }: { onClose(): void }) {
         {result?.status !== 'saved' && <>
           <AppText>Save your stories, original EPUBs, downloaded images, reading progress and settings in one file.</AppText>
           <InlineBanner tone="warning" title="This file is unencrypted" message="Anyone with the file can read your Library. Choose a private folder in Files." />
-          <AppText tone="secondary">Keep Stowaway open until the copy is verified. Restoring a backup on iPhone isn’t available yet.</AppText>
+          <AppText tone="secondary">Keep Stowaway open until the copy is verified. Restoring a backup on iPhone replaces the entire Library.</AppText>
         </>}
         {result && feedback(result)}
         {result?.status !== 'saved' && <Button variant="primary" label="Create backup" text="Create Backup" onPress={() => { void start(); }} />}

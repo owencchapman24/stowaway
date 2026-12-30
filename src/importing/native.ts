@@ -6,10 +6,10 @@ import { getSourceImageFiles } from '../images/native';
 
 export function importNativeStory(value: string, repository: Repository, options?: Parameters<typeof importStory>[4]) {
   return importStory(value, repository, sourceClient,
-    (text) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text), { ...options, imageFiles: getSourceImageFiles() });
+    (text) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text), { ...options, imageFiles: getSourceImageFiles(repository) });
 }
 
 export function updateNativeStory(story: Parameters<typeof updateStory>[0], repository: Repository, options?: Parameters<typeof updateStory>[4]) {
   return updateStory(story, repository, sourceClient,
-    (text) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text), { ...options, imageFiles: getSourceImageFiles() });
+    (text) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text), { ...options, imageFiles: getSourceImageFiles(repository) });
 }

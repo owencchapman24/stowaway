@@ -52,6 +52,11 @@ const manifest = { state: 'COMPLETE' as const, entries: [{ postId: '101', title:
   { postId: '102', title: 'Pending', url: 'https://forums.spacebattles.com/posts/102/' }] };
 let folder: string, host: ReturnType<typeof hostSqlite>, repo: ReturnType<typeof createRepository>;
 let alert: jest.SpyInstance<ReturnType<typeof Alert.alert>, Parameters<typeof Alert.alert>>;
+beforeAll(() => {
+  // Load React Native's lazy list modules before timing the first management scenario.
+  const warm = render(<FlatList data={[]} renderItem={() => null} />);
+  warm.unmount();
+});
 beforeEach(async () => {
   jest.useFakeTimers(); jest.clearAllMocks();
   for (const method of [manageNativeStory, cleanupNativeStoryFiles, updateNativeStory, importNativeStory, downloadNativeImages]) jest.mocked(method).mockReset();
@@ -72,7 +77,7 @@ afterEach(async () => {
   if (dirname(target) !== resolve(tmpdir()) || !basename(target).startsWith('stowaway-i4-ui-')) throw new Error('Unexpected test root.');
   rmSync(target, { recursive: true, force: true });
 });
-const downloadLabel = 'Remove downloads for Generated A', storyLabel = 'Remove story Generated A and all local state';
+const downloadLabel = 'Remove downloads for Generated A', storyLabel = 'Remove story Generated A and its data from the current Library';
 async function ready() { const view = render(<StoryContents />); await waitFor(() => expect(screen.getByLabelText(downloadLabel)).toBeTruthy()); return view; }
 function handler(label: string): () => void { return retainedPress(label); }
 function confirmation(text: string) { const call = jest.mocked(Alert.alert).mock.calls.at(-1)!; const button = call[2]!.find((button) => button.text === text)!; expect(button).toBeTruthy(); act(() => button.onPress?.()); }
@@ -164,7 +169,7 @@ test.each(['first', 'second'] as const)('full story removal cancel at %s confirm
 test('full story removal requires second destructive confirmation, clears route/actions; stale route stays missing and Library contains only other story', async () => {
   const view = await ready(); fireEvent.press(screen.getByLabelText(storyLabel)); confirmation('Continue');
   expect(manageNativeStory).not.toHaveBeenCalled(); expect(alert.mock.calls.at(-1)![2]!.find((button) => button.text === 'Remove Story')!.style).toBe('destructive');
-  confirmation('Remove Story'); await waitFor(() => expect(screen.getByText(/^Story removed from this device/)).toBeTruthy());
+  confirmation('Remove Story'); await waitFor(() => expect(screen.getByText(/^Story removed from the current Library/)).toBeTruthy());
   expect(screen.queryByLabelText('Check for Updates')).toBeNull(); expect(screen.queryByLabelText('Resume Download')).toBeNull(); expect(screen.queryByLabelText(storyLabel)).toBeNull();
   view.unmount(); const stale = render(<StoryContents />); await waitFor(() => expect(screen.getByText('Story is not in the local library.')).toBeTruthy()); expect(await repo.getStory(id)).toBeNull(); stale.unmount();
   render(<Library />); await waitFor(() => expect(screen.getByLabelText('Open Generated B')).toBeTruthy()); expect(screen.queryByLabelText('Open Generated A')).toBeNull();
@@ -273,7 +278,7 @@ test.each(['downloads', 'story'] as const)('UI D4: %s COMMIT-then-reject present
   host.db.withExclusiveTransactionAsync = async (work) => { await transaction(work); throw new Error('Driver closed after commit'); };
   fireEvent.press(screen.getByLabelText(action === 'downloads' ? downloadLabel : storyLabel));
   if (action === 'story') confirmation('Continue'); confirmation(action === 'downloads' ? 'Remove Downloads' : 'Remove Story');
-  await waitFor(() => expect(screen.getByText(action === 'downloads' ? /^Downloads removed\./ : /^Story removed from this device/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(action === 'downloads' ? /^Downloads removed\./ : /^Story removed from the current Library/)).toBeTruthy());
   expect(screen.queryByText(REMOVAL_ROLLBACK)).toBeNull(); expect(await repo.getChapter(id + ':post:101')).toBeNull();
   if (action === 'downloads') { expect(screen.getByLabelText('Resume Download')).toBeEnabled(); expect(screen.getByLabelText('Read First')).toBeDisabled(); }
   else expect(screen.queryByLabelText('Read First')).toBeNull();

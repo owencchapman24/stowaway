@@ -47,7 +47,7 @@ export interface BackupStage {
   /** Include foreign and hidden entries. Never clear an existing root to satisfy this check. */
   documentsEmpty(): boolean;
   /** Mark a disposable allocation only after both emptiness checks have passed. */
-  claim?(): void;
+  claim?(): void | Promise<void>;
   /** Close and discard only this allocation, including any uncommitted files. */
   discard(): Promise<void>;
 }
@@ -56,14 +56,14 @@ export interface BackupStage {
  * The allocator owns cleanup until it returns. On success the caller owns the returned stage.
  * A collision rejects the target without invoking any deletion on it.
  */
-export async function stageLibraryBackup(source: BackupSource, allocate: () => Promise<BackupStage>, signal?: AbortSignal) {
+export async function stageLibraryBackup(source: BackupSource, allocate: (checksum: string) => Promise<BackupStage>, signal?: AbortSignal) {
   let owned: BackupStage | undefined;
   try {
     const input = await decoder(source, signal);
     const manifest = await input.frame(128);
     ensure(manifest.length === header.length && header.every((field, i) => manifest[i] === field), 'version');
     checkAbort(signal);
-    const stage = await allocate();
+    const stage = await allocate(input.checksum);
     const { db } = stage;
     if ((await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version !== 0 ||
         await db.getFirstAsync('SELECT 1 FROM sqlite_master LIMIT 1') ||
@@ -71,7 +71,7 @@ export async function stageLibraryBackup(source: BackupSource, allocate: () => P
       throw new BackupError('occupied');
     }
     owned = stage;
-    stage.claim?.();
+    await stage.claim?.();
     const { files } = stage;
     checkAbort(signal);
     await migrate(db);

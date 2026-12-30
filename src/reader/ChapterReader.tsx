@@ -7,7 +7,8 @@ import type { Chapter, ChapterSummary, Preferences } from '../domain/types';
 import { normalizePreferences } from '../domain/preferences';
 import { READER_PAPER } from './appearance';
 import type { Repository } from '../storage/repository';
-import { createRenderFile } from '../storage/files';
+import { createRenderFile, nativeFiles } from '../storage/files';
+import { libraryRoot } from '../storage/library-session';
 import { AppScreen, Button, InlineBanner, LoadingState } from '../ui/components';
 import { AppearanceSheet, ReaderBottomBar, ReaderTopBar } from '../ui/reader-chrome';
 import { PositionSession, parseMessage } from '../reader/position';
@@ -75,7 +76,9 @@ export function ChapterReader({ chapterId, repository, preferences, changePrefer
         repository.listChapters(chapter.storyId), repository.getChapterAssetPath(chapterId), repository.listChapterImages(chapterId), repository.getReaderPosition(chapterId)]);
       if (!active) return;
       const session = Crypto.randomUUID();
-      const file = await renderFile(chapter, locator, preferencesRef.current, session, assetPath, undefined, images);
+      const root = libraryRoot(repository);
+      const file = await renderFile(chapter, locator, preferencesRef.current, session, assetPath,
+        root ? nativeFiles(root) : undefined, images);
       const positions = new PositionSession(repository.saveLocator, () => {
         if (active) setError('Could not save the latest position. The previous saved passage is retained.');
       });

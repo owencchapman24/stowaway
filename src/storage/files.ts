@@ -2,7 +2,7 @@ import { Asset } from 'expo-asset';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import type { Chapter, Locator, Preferences } from '../domain/types';
-import { assetPath, createLocalContentFiles } from './local-files';
+import { createLocalContentFiles } from './local-files';
 import { relativeFile, type LocalFiles } from './file-primitives';
 import type { ChapterImage } from '../images/types';
 import { protectRender } from './render-cleanup';
@@ -33,9 +33,9 @@ export async function bundledImage() {
   if (!asset.localUri) throw new Error('Bundled image is unavailable.');
   return new File(asset.localUri).bytes();
 }
-export function resolveAsset(relativePath: string): File { return new File(Paths.document, assetPath(relativePath)); }
-const contentFiles = createLocalContentFiles(nativeFiles(), imageDigest, bundledImage, Crypto.randomUUID);
-export const stageBundledImage = contentFiles.stage;
+export function stageBundledImage(reference: string | null, root?: string) {
+  return createLocalContentFiles(nativeFiles(root), imageDigest, bundledImage, Crypto.randomUUID).stage(reference);
+}
 
 export async function createRenderFile(chapter: Chapter, locator: Locator | null, preferences: Preferences,
   session: string, reference: string | null, files = nativeFiles(), images: ChapterImage[] = []) {

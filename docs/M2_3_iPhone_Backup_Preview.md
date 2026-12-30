@@ -7,7 +7,7 @@ The internal personal iPhone app can check a backup from [M2.2 export](M2_2_iPho
 1. At the bottom of the Library, tap **Preview Backup → Choose Backup from Files**. Select a trusted `.stowaway` file. Backups are unencrypted. The app can detect damage but cannot establish who made a backup.
 2. Keep Stowaway open while it checks the file. **Backup checked** shows the size and what the file contains. Choose **Done** to leave or **Choose Another Backup** to start over.
 
-There is no Restore button. **A future restore would replace the entire Library and settings. Newer books and progress could be lost.** This preview authorizes no changes and keeps no reusable restore target.
+**Preview authorizes no changes and keeps no reusable restore target.** [M2.4](M2_4_iPhone_Library_Restore.md) adds a separate Restore Backup control. Restoring replaces the entire Library and settings. Newer books and progress could be lost.
 
 ## Reading the counts
 
@@ -53,4 +53,4 @@ The Expo dependency check, all 21 Expo Doctor checks and the public and internal
 
 A future internal build should use synthetic data for a short Files round trip, including cancellation, reopening, cleanup and comparing the original Library before and after preview. Check real provider behavior, available space, peak memory, responsiveness and cancellation latency. Physical evidence from [M1b.4](M1b4_iPhone_Acceptance.md) applies only to that earlier build.
 
-Live restore needs separate work on explicit confirmation, fresh validation, preserving the previous Library, an interruption-safe switch, reopening and rebinding all handles, rollback and offline cold starts. Preview never switches storage.
+See [M2.4](M2_4_iPhone_Library_Restore.md) for confirmation, fresh validation, interruption recovery and the outstanding physical checks. Preview never switches storage.

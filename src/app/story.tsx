@@ -234,7 +234,7 @@ function Contents({ id }: { id: string }) {
             if (result.status === 'published' || result.status === 'removed') {
               if (refreshed.value === 'applied') setError(null);
               setManagementStatus(action === 'remove-copy' ? 'Reading copy removed. The original, Read marks and saved positions are retained.'
-                : action === 'remove-story' ? 'Book removed from this device.'
+                : action === 'remove-story' ? 'Book removed from the current Library.'
                 : action === 'repair-images' ? 'Images rebuilt from the original. Saved text is unchanged.'
                 : 'Reading copy restored. Read marks and saved positions are retained.');
             } else setError(fileMessage(result));
@@ -245,7 +245,7 @@ function Contents({ id }: { id: string }) {
         if (valid()) {
           setCleanupWarning(result.warning);
           if (refreshed.value === 'applied') setError(null);
-          setManagementStatus(action === 'downloads' ? 'Downloads removed. Story metadata, Read/Unread state, positions and update history retained. Use Resume Download for current chapters.' : 'Story removed from this device. Return to Library to continue.');
+          setManagementStatus(action === 'downloads' ? 'Downloads removed. Story metadata, Read/Unread state, positions and update history retained. Use Resume Download for current chapters.' : 'Story removed from the current Library. Return to Library to continue.');
         }
       } catch (failure) {
         if (valid()) setError(failure instanceof ImportFailure || failure instanceof SourceOperationFailure ? failure.message : 'Could not confirm the local change. Reopen Contents before retrying.');
@@ -261,18 +261,18 @@ function Contents({ id }: { id: string }) {
         [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Remove Reading Copy', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
     } else if (action === 'downloads') {
       token.phase = 'final';
-      Alert.alert(`Remove downloads for ${story.title}?`, 'Remove downloaded text and local story images from this device. Keep this story in your Library, including Threadmarks metadata, Read/Unread state, saved reading positions and update history. Current chapters can be downloaded again with Resume Download.',
+      Alert.alert(`Remove downloads for ${story.title}?`, 'Remove downloaded text and local story images from the current Library. Keep this story in your Library, including Threadmarks metadata, Read/Unread state, saved reading positions and update history. Current chapters can be downloaded again with Resume Download.',
         [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Remove Downloads', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
     } else if (action === 'story' || action === 'remove-story') {
       Alert.alert(`Remove ${story.title}?`, action === 'remove-story' ?
-        `${editionLabel(id)}. Remove this book, its private EPUB copy, images, Read marks and reading positions. The file you selected in Files will stay untouched.` :
-        'Remove this story and all of its Stowaway data from this device, including text/images, Read/Unread state, reading positions, Threadmark metadata and update history.',
+        `${editionLabel(id)}. Remove this book, its private EPUB copy, images, Read marks and reading positions from the current Library. The file you selected in Files will stay untouched.` :
+        'Remove this story and all of its Stowaway data from the current Library, including text/images, Read/Unread state, reading positions, Threadmark metadata and update history.',
         [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Continue', onPress: () => {
           if (!valid() || token.phase !== 'first') return;
           token.phase = 'final';
           Alert.alert(`Confirm removal of ${token.story.title}`, action === 'remove-story'
-            ? `${editionLabel(id)} will be removed. Importing it again starts fresh. This cannot be undone.`
-            : 'This removes all local state for this story. Importing it again starts fresh with Unread chapters. This cannot be undone.',
+            ? `${editionLabel(id)} will be removed from the current Library. Importing it again starts fresh. This cannot be undone.`
+            : 'This removes the story and its data from the current Library. Importing it again starts fresh with Unread chapters. This cannot be undone.',
             [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: action === 'remove-story' ? 'Remove Book' : 'Remove Story', style: 'destructive', onPress: () => { void perform(); } }], { cancelable: true, onDismiss: cancel });
         } }], { cancelable: true, onDismiss: () => { if (token.phase === 'first') cancel(); } });
     } else {
@@ -348,9 +348,9 @@ function Contents({ id }: { id: string }) {
             <Button label={'Remove downloads for ' + story.title} text="Remove Downloads" variant="destructive" disabled={busy} onPress={() => confirmManagement('downloads')} /></>}
         </View>}
         {can('remove-story') && <View style={{ gap: 8 }}><SectionHeader>Danger Zone</SectionHeader>
-          {story.source === 'epub' ? <Button label={'Remove book ' + story.title + ' and all local state'} text="Remove Book" variant="destructive" disabled={busy} onPress={() => confirmManagement('remove-story')} /> : <>
-          <AppText tone="secondary">Remove this story and all of its Stowaway data from this device.</AppText>
-          <Button label={'Remove story ' + story.title + ' and all local state'} text="Remove Story" variant="destructive" disabled={busy} onPress={() => confirmManagement('story')} />
+          {story.source === 'epub' ? <Button label={'Remove book ' + story.title + ' and its data from the current Library'} text="Remove Book" variant="destructive" disabled={busy} onPress={() => confirmManagement('remove-story')} /> : <>
+          <AppText tone="secondary">Remove this story and all of its Stowaway data from the current Library.</AppText>
+          <Button label={'Remove story ' + story.title + ' and its data from the current Library'} text="Remove Story" variant="destructive" disabled={busy} onPress={() => confirmManagement('story')} />
           </>}
         </View>}
         {__DEV__ && !!imageOutcome?.mimeDiagnostics?.length && <View><SectionHeader>Development diagnostics</SectionHeader>

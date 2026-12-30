@@ -29,6 +29,22 @@ export async function exclusiveTransaction(db: SqlDatabase, work: (transaction: 
 
 // Every repository on the same connection must join the same queue.
 const writers = new WeakMap<SqlDatabase, ReturnType<typeof createWriter>>();
+const suspended = new WeakSet<SqlDatabase>();
+export function requireCurrentWriter(db: SqlDatabase) {
+  if (suspended.has(db)) throw new Error('Library is changing.');
+}
+// Expo can start a new transaction by path even after the original connection closes.
+// Install the barrier at the end of the writer queue. Only rollback may release it.
+export async function suspendWrites(db: SqlDatabase) {
+  let held = false;
+  try {
+    await serializeWrites(db)(async () => {}, () => { suspended.add(db); held = true; });
+  } catch (error) {
+    if (held) suspended.delete(db);
+    throw error;
+  }
+  return () => { suspended.delete(db); };
+}
 export function serializeWrites(db: SqlDatabase) {
   let write = writers.get(db);
   if (!write) { write = createWriter(db); writers.set(db, write); }
@@ -38,7 +54,10 @@ export function serializeWrites(db: SqlDatabase) {
 function createWriter(db: SqlDatabase) {
   let tail: Promise<void> = Promise.resolve();
   return function write(work: (transaction: SqlConnection) => Promise<void>, beforeCommit?: BeforeCommitGuard): Promise<void> {
-    const result = tail.then(() => exclusiveTransaction(db, work, beforeCommit));
+    const result = tail.then(() => {
+      requireCurrentWriter(db);
+      return exclusiveTransaction(db, work, beforeCommit);
+    });
     tail = result.catch(() => undefined);
     return result;
   };

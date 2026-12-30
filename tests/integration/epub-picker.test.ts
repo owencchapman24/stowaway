@@ -19,7 +19,7 @@ jest.mock('expo-sqlite', () => ({ openDatabaseAsync: jest.fn() }));
 jest.mock('../../src/storage/files', () => ({ stageBundledImage: async () => ({ relativePath: 'fixture.png', byteLength: 10 }) }));
 jest.mock('expo-file-system', () => ({
   File: jest.fn(), Directory: jest.fn(), FileMode: { ReadOnly: 'r', WriteOnly: 'w' },
-  Paths: { document: 'file:///documents', join: (...parts: string[]) => parts.join('/'), info: jest.fn(), availableDiskSpace: 2 ** 30 },
+  Paths: { document: 'file:///documents', join: (...parts: string[]) => parts.join('/'), info: jest.fn(() => ({ exists: false })), availableDiskSpace: 2 ** 30 },
 }));
 
 const picker = jest.fn(), bytes = makeZip(epubEntries());

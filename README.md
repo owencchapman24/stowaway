@@ -1,6 +1,8 @@
 # Stowaway
 
-**M2.3 adds [iPhone backup preview](docs/M2_3_iPhone_Backup_Preview.md)** in the internal personal app. At the bottom of the Library choose **Preview Backup → Choose Backup from Files** to check a trusted `.stowaway` file and see counts. The preview leaves your Library unchanged. Restore is still ahead.
+**M2.4 adds [iPhone Library restore](docs/M2_4_iPhone_Library_Restore.md)** in the internal personal app. **Restore Backup** checks a trusted file and shows its contents before asking you to replace the entire Library. Back up your current Library first. Restoring replaces books, reading progress and settings. Older files remain in private storage and there is no Undo. This feature awaits physical iPhone testing.
+
+**M2.3 [iPhone backup preview](docs/M2_3_iPhone_Backup_Preview.md) merged in [PR #24](https://github.com/owencchapman24/stowaway/pull/24).** At the bottom of the Library choose **Preview Backup → Choose Backup from Files** to check a trusted `.stowaway` file and see counts. The preview leaves your Library unchanged.
 
 **M2.2 [iPhone backup export to Files](docs/M2_2_iPhone_Backup_Export.md) merged in [PR #23](https://github.com/owencchapman24/stowaway/pull/23).** Choose **Back Up Library → Create Backup**, then choose a private folder. Backups are unencrypted. Export and preview await device testing and are absent from the M1b.4 build.
 
