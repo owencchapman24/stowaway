@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { DEFAULT_PREFERENCES, type Preferences, type AppStyle } from '../domain/types';
 import { Control } from '../reader/controls';
@@ -7,6 +7,7 @@ import { AppStyleContext, useTheme } from '../ui/theme';
 import { openStorage } from './native';
 import type { Repository } from './repository';
 import { beginLibraryWork } from '../importing/ownership';
+import { storageRevision, subscribeStorage } from './library-session';
 
 async function saveSetting(work: () => Promise<void>) {
   const release = beginLibraryWork();
@@ -25,6 +26,11 @@ interface StorageContext {
 const Context = createContext<StorageContext | null>(null);
 
 export function StorageProvider({ children }: { children: ReactNode }) {
+  const revision = useSyncExternalStore(subscribeStorage, storageRevision);
+  return <CurrentStorage key={revision}>{children}</CurrentStorage>;
+}
+
+function CurrentStorage({ children }: { children: ReactNode }) {
   const theme = useTheme();
   const [storage, setStorage] = useState<Awaited<ReturnType<typeof openStorage>> | null>(null);
   const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);

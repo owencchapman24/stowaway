@@ -25,6 +25,12 @@ const implementations = [
   ['backup/library', 'stageLibraryBackup'],
   ['backup/preview', 'previewBackup'],
   ['backup/preview-storage', 'allocatePreview'],
+  ['backup/native-files', 'libraryFile'],
+  ['backup/restore', 'restoreBackup'],
+  ['backup/restore-files', 'allocateGeneration'],
+  ['backup/verify-restore', 'verifyRestore'],
+  ['storage/library-location', 'reopenGeneration'],
+  ['storage/library-selection', 'selectLibrary'],
 ];
 
 const denied = [

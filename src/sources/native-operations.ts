@@ -12,4 +12,4 @@ export const sourceOperations = createSourceOperations(BUILD_AUDIENCE, {
 // S1 retains its independent native development + audience guards.
 export { runNativeDiagnostic } from './spacebattles/native';
 export { USER_AGENT } from './spacebattles/request';
-export { libraryBackup, libraryPreview } from '../backup/native';
+export { libraryBackup, libraryPreview, libraryRestore } from '../backup/native';

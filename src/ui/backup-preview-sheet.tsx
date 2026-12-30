@@ -23,7 +23,7 @@ const messages = {
   invalid: 'Couldn’t verify this backup. Check free space and try again, or choose another copy.',
 };
 
-function Contents({ counts: c, bytes }: { counts: PreviewCounts; bytes: number }) {
+export function BackupContents({ counts: c, bytes, restoring = false }: { counts: PreviewCounts; bytes: number; restoring?: boolean }) {
   const size = bytes < 1048576 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
   const settings = [c.reading && 'Reader', c.style && 'App Style'].filter(Boolean).join(' · ') || 'None';
   const rows = [
@@ -35,8 +35,9 @@ function Contents({ counts: c, bytes }: { counts: PreviewCounts; bytes: number }
   ] as const;
   return <>
     <InlineBanner tone="success" title="Backup checked" message={size + ' · Your Library is unchanged.'} />
-    <InlineBanner tone="warning" title="Preview only"
-      message="Restoring would replace your entire Library and settings. You could lose newer books and reading progress. Restore isn’t available yet." />
+    <InlineBanner tone="warning" title={restoring ? 'Review before replacing' : 'Preview only'}
+      message={'Restoring would replace your entire Library and settings. You could lose newer books and reading progress.' +
+        (restoring ? '' : ' To proceed, close this preview and choose Restore Backup.')} />
     <Card>
       {rows.map(([label, value]) => <View key={label} accessible accessibilityLabel={label + ', ' + value}
         style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'space-between' }}>
@@ -83,7 +84,7 @@ export function BackupPreviewSheet({ onClose }: { onClose(): void }) {
   const verified = result?.status === 'verified';
   return <AppearanceModal visible title="Preview Backup" busy={!!phase} onClose={close}>
     {phase ? <OperationPanel title="Checking backup" message={steps[phase]} cancelLabel="Cancel preview" onCancel={cancel} /> : <>
-      {verified ? <Contents counts={result.counts} bytes={result.bytes} /> : <>
+      {verified ? <BackupContents counts={result.counts} bytes={result.bytes} /> : <>
         <AppText>Check what’s in a .stowaway file without changing your Library. Stowaway uses a temporary copy on this iPhone.</AppText>
         <InlineBanner tone="warning" title="Choose a backup you trust"
           message="Backups are unencrypted. Stowaway can check the contents but can’t tell who made the file." />

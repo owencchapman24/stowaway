@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { AppState, Platform, type AppStateStatus } from 'react-native';
+import { Alert, AppState, Platform, type AppStateStatus } from 'react-native';
 import { router } from 'expo-router';
 import Library from '../src/app/index';
 import type { ExportPhase, ExportResult } from '../src/backup/export';
 import type { PreviewResult } from '../src/backup/preview';
 import * as audience from '../src/config/build-audience';
-import { libraryBackup, libraryPreview } from '../src/sources/native-operations';
+import { libraryBackup, libraryPreview, libraryRestore } from '../src/sources/native-operations';
 import { useStorage } from '../src/storage/context';
 import { retainedPress } from './ui-helpers';
 
@@ -17,6 +17,7 @@ jest.mock('../src/config/build-audience', () => ({ __esModule: true, BUILD_AUDIE
 jest.mock('../src/storage/context', () => ({ useStorage: jest.fn() }));
 jest.mock('../src/sources/native-operations', () => ({
   libraryBackup: { run: jest.fn(), cleanup: jest.fn() }, libraryPreview: { run: jest.fn(), cleanup: jest.fn() },
+  libraryRestore: { run: jest.fn() },
 }));
 const originalOS = Platform.OS;
 const press = (label: string) => fireEvent.press(screen.getByLabelText(label));
@@ -85,6 +86,8 @@ test.each([['public', 'ios'], ['unconfigured', 'ios'], ['internal-personal', 'an
     await waitFor(() => expect(screen.getByText('No stories yet')).toBeTruthy());
     expect(screen.queryByLabelText('Back Up Library')).toBeNull();
     expect(screen.queryByLabelText('Preview Backup')).toBeNull();
+    expect(screen.queryByLabelText('Restore Backup')).toBeNull();
+    expect(libraryRestore.run).not.toHaveBeenCalled();
     expect(libraryPreview.run).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
@@ -138,7 +141,7 @@ test('a failed readback warns about a possible partial file and offers scoped cl
 });
 
 const preview = jest.mocked(libraryPreview.run);
-const verified: PreviewResult = { status: 'verified', cleanupPending: false, bytes: 4096,
+const verified: Extract<PreviewResult, { status: 'verified' }> = { status: 'verified', cleanupPending: false, bytes: 4096,
   counts: { stories: 1, editions: 2, listed: 18, available: 17, readCount: 7,
     positions: 6, unlisted: 1, images: 4, reading: 1, style: 1 } };
 
@@ -204,4 +207,56 @@ test.each(['button', 'background', 'unmount'])('preview ignores double taps and 
     expect(screen.getByText(/Preview cancelled/)).toBeTruthy();
     expect(screen.queryByText('Backup checked')).toBeNull();
   }
+});
+
+async function reviewRestore() {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const view = render(<Library />);
+  await waitFor(() => expect(screen.getByLabelText('Restore Backup')).toBeEnabled());
+  press('Restore Backup');
+  expect(screen.getByText(/Backups are unencrypted/)).toBeTruthy();
+  expect(libraryRestore.run).not.toHaveBeenCalled();
+  const decision = jest.fn();
+  jest.mocked(libraryRestore.run).mockImplementationOnce(async ({ confirm, progress }) => {
+    progress('validating');
+    const choice = await confirm(verified.counts, verified.bytes);
+    decision(choice);
+    if (choice === 'cancel') return 'cancelled';
+    progress('switching');
+    return 'restored';
+  });
+  const start = retainedPress('Choose backup to restore');
+  act(() => { start(); start(); });
+  expect(libraryRestore.run).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('Chapters available offline, 17 of 18')).toBeTruthy();
+  expect(screen.getByText(/replace your entire Library/)).toBeTruthy();
+  expect(decision).not.toHaveBeenCalled();
+  expect(alert).not.toHaveBeenCalled();
+  const replace = retainedPress('Review Library replacement');
+  act(() => { replace(); replace(); });
+  expect(alert).toHaveBeenCalledTimes(1);
+  const [title, message, actions] = alert.mock.calls[0]!;
+  expect(title).toBe('Replace your entire Library?');
+  expect(message).toContain('no Undo');
+  expect(actions?.map(a => a.style)).toEqual(['cancel', 'destructive']);
+  return { view, decision, actions: actions! };
+}
+
+test('restore requires an explicit destructive native confirmation after the summary', async () => {
+  const { decision, actions } = await reviewRestore();
+  await act(async () => { actions[1]!.onPress?.(); });
+  expect(decision).toHaveBeenCalledWith('replace');
+  expect(screen.getByText(/Library restored/)).toBeTruthy();
+});
+
+test.each(['cancel', 'background', 'unmount'])('ignores late approval following restore %s', async mode => {
+  const { view, decision, actions } = await reviewRestore();
+  state('inactive');
+  expect(decision).not.toHaveBeenCalled();
+  if (mode === 'background') state('background');
+  else if (mode === 'unmount') view.unmount();
+  else act(() => { actions[0]!.onPress?.(); });
+  await act(async () => { actions[1]!.onPress?.(); });
+  expect(decision.mock.calls).toEqual([['cancel']]);
+  if (mode !== 'unmount') expect(screen.getByText(/Restore cancelled/)).toBeTruthy();
 });

@@ -5,12 +5,17 @@ export const handles = new Set<string>();
 export const Paths = {
   cache: 'file:///cache', document: 'file:///documents', availableDiskSpace: 2 ** 30,
   join: (...parts: string[]) => parts.join('/'),
-  info: (uri: string) => ({ exists: directories.has(uri) || files.has(uri) }),
+  info: (uri: string) => ({ exists: directories.has(uri) || files.has(uri), isDirectory: directories.has(uri) }),
 };
 export const FileMode = { ReadOnly: 'r', WriteOnly: 'w', ReadWrite: 'rw' };
 export const picked = 'file:///private-folder';
+let restore = false;
+function disposable(uri: string) {
+  return uri.startsWith(Paths.cache + '/') || (restore && uri.startsWith(Paths.document + '/stowaway-libraries-v1/'));
+}
 export const copied = jest.fn<(void | Promise<void>), [string]>();
-export function reset() {
+export function reset(options: { restore?: boolean } = {}) {
+  restore = options.restore === true;
   files.clear(); directories.clear();
   directories.add(picked); directories.add(Paths.cache); directories.add(Paths.document);
   Paths.availableDiskSpace = 2 ** 30;
@@ -38,7 +43,7 @@ export class Directory extends Item {
       ...Array.from(files.keys()).filter(child).map((p) => new File(p))];
   }
   delete() {
-    if (!this.uri.startsWith(Paths.cache + '/') || this.list().length) throw Error('unsafe deletion');
+    if (!disposable(this.uri) || this.list().length) throw Error('unsafe deletion');
     directories.delete(this.uri);
   }
 }
@@ -53,7 +58,7 @@ export class File extends Item {
   write(value: string) { files.set(this.uri, Buffer.from(value)); }
   textSync() { return files.get(this.uri)!.toString(); }
   delete() {
-    if (!this.uri.startsWith(Paths.cache + '/') || handles.has(this.uri)) throw Error('protected');
+    if (!disposable(this.uri) || handles.has(this.uri)) throw Error('protected');
     files.delete(this.uri);
   }
   async copy(directory: Directory, options: { overwrite: boolean }) {

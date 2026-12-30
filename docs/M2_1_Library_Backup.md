@@ -40,7 +40,7 @@ The online Expo dependency check, all 21 Expo Doctor checks and the public and i
 
 ## Remaining M2 work
 
-[M2.2](M2_2_iPhone_Backup_Export.md) implements export to a chosen iPhone Files folder. [M2.3](M2_3_iPhone_Backup_Preview.md) adds the read-only preview portion of step 2. Live replacement, recovery and device verification remain separate.
+[M2.2](M2_2_iPhone_Backup_Export.md) implements export to a chosen iPhone Files folder. [M2.3](M2_3_iPhone_Backup_Preview.md) adds the read-only preview portion of step 2. [M2.4](M2_4_iPhone_Library_Restore.md) implements confirmed replacement and interruption recovery. Physical device verification remains separate.
 
 1. Connect the primitives to iPhone storage and Files. Pause acquisition, settle reader writes and block new mutations while capturing a snapshot. Preflight disk space, respect backgrounding and cancellation, and verify a completed temporary file before offering it for sharing.
 2. Offer a read-only restore preview with counts and clear replacement warnings. Preserve the current database and documents through explicit confirmation, an interruption-safe switch, reopening and verification. Recover the previous Library if any step fails. Rebind the cached connection and repository handles together.

@@ -49,7 +49,7 @@ interface PreviewServices {
   pick(signal: AbortSignal): Promise<Seekable | null>;
   available(): number;
   // Close even an allocation rejected before ownership. Never delete a rejected target.
-  allocate(): Promise<BackupStage & { close(): Promise<void> }>;
+  allocate(checksum: string): Promise<BackupStage & { close(): Promise<void> }>;
 }
 
 export async function previewBackup(services: PreviewServices, signal: AbortSignal,
@@ -77,13 +77,13 @@ export async function previewBackup(services: PreviewServices, signal: AbortSign
     if (bytes > bounds.bytes) return { status: 'size', cleanupPending };
     if (!space(bytes)) return { status: 'space', cleanupPending };
     progress('checking');
-    stage = await stageLibraryBackup(file, async () => {
+    stage = await stageLibraryBackup(file, async checksum => {
       progress('validating');
       ensure(!stopped(), 'cancelled');
       failure = 'space';
       ensure(space(bytes), 'space');
       failure = 'storage';
-      allocation = await services.allocate();
+      allocation = await services.allocate(checksum);
       failure = 'invalid';
       return allocation;
     }, signal);

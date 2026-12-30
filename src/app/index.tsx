@@ -7,6 +7,8 @@ import { useStorage } from '../storage/context';
 import { AppStyleSheet } from '../ui/appearance-modal';
 import { BackupSheet } from '../ui/backup-sheet';
 import { BackupPreviewSheet } from '../ui/backup-preview-sheet';
+import { RestoreSheet } from '../ui/restore-sheet';
+import { dismissRestoreNotice, restoreNotice } from '../storage/library-session';
 import { diagnosticAllowed } from '../epub-spike/policy';
 import { BUILD_AUDIENCE } from '../config/build-audience';
 import { EPUB_ORIGIN, sourceEligibility } from '../sources/registry';
@@ -16,7 +18,8 @@ export default function Library() {
   const filesAllowed = sourceEligibility(EPUB_ORIGIN, 'import-file', BUILD_AUDIENCE).status === 'allowed';
   const { repository, imageWarning, appStyle = 'stowaway', changeAppStyle } = useStorage();
   const [appearance, setAppearance] = useState(false);
-  const [backup, setBackup] = useState<'export' | 'preview' | null>(null);
+  const [backup, setBackup] = useState<'export' | 'preview' | 'restore' | null>(null);
+  const [notice, setNotice] = useState(restoreNotice);
   const backupOpen = useRef(false);
   const allowBackup = Platform.OS === 'ios' && BUILD_AUDIENCE === 'internal-personal';
   const [styleSaving, setStyleSaving] = useState(false);
@@ -52,7 +55,7 @@ export default function Library() {
     catch { setStyleError('Could not confirm App Style. Please retry or reopen Stowaway.'); }
     finally { styleWrite.current = false; setStyleSaving(false); }
   }
-  function showBackup(kind: 'export' | 'preview') {
+  function showBackup(kind: 'export' | 'preview' | 'restore') {
     if (!allowBackup || backupOpen.current || !focused.current || refreshing.current || styleWrite.current || appearance || !loaded || error) return;
     backupOpen.current = true;
     setBackup(kind);
@@ -63,6 +66,13 @@ export default function Library() {
     contentContainerStyle={uiStyles.content} ListHeaderComponent={<View style={uiStyles.section}>
       <ScreenHeader title="Stowaway" large action={<Button label="Add Story" text={filesAllowed ? '＋ Add' : '＋'} variant="tertiary" onPress={() => { if (!backupOpen.current) router.push('/add-story'); }} />} />
       {imageWarning && <InlineBanner tone="warning" message={imageWarning} />}
+      {notice && loaded && !error && <InlineBanner tone={notice === 'restored' ? 'success' : 'warning'}
+        message={notice === 'restored' ? 'Library restored. Your backup in Files is unchanged.' :
+          'The switch could not be confirmed. Check your books and progress before making changes.'}>
+        <Button label="Dismiss restore notice" text="Dismiss" variant="tertiary" onPress={() => {
+          dismissRestoreNotice(); setNotice(null);
+        }} />
+      </InlineBanner>}
       {error && <InlineBanner tone="error" message={error} />}
       {target && <View><SectionHeader>Continue Reading</SectionHeader><ContinueReadingCard target={target} disabled={targetBusy || refreshPending}
         onPress={() => { if (!backupOpen.current && focused.current && !refreshing.current && !isStoryBusy(target.storyId) && targetRef.current?.chapterId === target.chapterId) router.push({ pathname: '/reader', params: { chapter: target.chapterId } }); }} /></View>}
@@ -76,6 +86,7 @@ export default function Library() {
       {allowBackup && <View style={{ gap: 8 }}>
         <Button label="Back Up Library" text="Back Up Library" disabled={backupDisabled} onPress={() => showBackup('export')} />
         <Button label="Preview Backup" text="Preview Backup" disabled={backupDisabled} onPress={() => showBackup('preview')} />
+        <Button label="Restore Backup" text="Restore Backup" disabled={backupDisabled} onPress={() => showBackup('restore')} />
       </View>}
       <Button label="App Style" text={'App Style · ' + (appStyle === 'classic' ? 'Classic' : 'Stowaway')} variant="tertiary" quiet onPress={() => { if (!backupOpen.current) setAppearance(true); }} />
       {diagnosticAllowed() && <Button label="Open EPUB feasibility diagnostic" text="EPUB feasibility diagnostic" variant="tertiary" onPress={() => router.push('./epub-diagnostic')} />}
@@ -87,5 +98,6 @@ export default function Library() {
     <AppStyleSheet visible={appearance} value={appStyle} saving={styleSaving} error={styleError} onChange={(value) => { void selectStyle(value); }} onClose={() => setAppearance(false)} />
     {allowBackup && backup === 'export' && <BackupSheet onClose={closeBackup} />}
     {allowBackup && backup === 'preview' && <BackupPreviewSheet onClose={closeBackup} />}
+    {allowBackup && backup === 'restore' && <RestoreSheet onClose={closeBackup} />}
   </AppScreen>;
 }

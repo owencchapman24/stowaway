@@ -2,51 +2,17 @@ import { AppState, Platform } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import { BUILD_AUDIENCE } from '../config/build-audience';
-import { LIMITS } from '../epub-spike/limits';
-import type { Seekable } from '../epub-spike/zip';
-import { sourceAssetPath } from '../images/files';
 import { isAttemptId } from '../storage/epub-validation';
-import { assetPath } from '../storage/local-files';
+import { libraryFile, read } from './native-files';
 import { openNativeLibrary } from '../storage/native-library';
 import { createBackupExport, type TemporaryBackup } from './export';
 import { previewBackup, type PreviewPhase, type PreviewResult } from './preview';
 import { allocatePreview, clearPreviews } from './preview-storage';
 import { bounds, ensure } from './stream';
+import { restoreBackup, type RestoreOptions, type RestoreStatus } from './restore';
 
 const allowed = () => Platform.OS === 'ios' && BUILD_AUDIENCE === 'internal-personal';
 const foreground = () => AppState.currentState === 'active';
-
-function read(file: File, max = bounds.bytes): Seekable {
-  const size = file.size;
-  ensure(Number.isSafeInteger(size) && size > 0 && size <= max, 'file size');
-  const handle = file.open(FileMode.ReadOnly);
-  try {
-    ensure(handle.size === size, 'opened size');
-    return {
-      get size() { return handle.size ?? -1; },
-      async read(at, n) {
-        ensure(Number.isSafeInteger(at) && at >= 0 && Number.isSafeInteger(n) &&
-          n >= 0 && n <= bounds.chunk && at + n <= size, 'read range');
-        // A ZIP member can have an empty local or central extra field.
-        if (n === 0) return new Uint8Array(0);
-        handle.offset = at;
-        const data = handle.readBytes(n);
-        ensure(data.length === n, 'short read');
-        return data;
-      },
-      close() { handle.close(); },
-    };
-  } catch (error) { handle.close(); throw error; }
-}
-
-async function open(path: string) {
-  const [root, id, name, ...rest] = path.split('/');
-  if (root === 'assets') assetPath(path);
-  else if (root === 'source-assets') sourceAssetPath(path);
-  else ensure(root === 'epub' && id && isAttemptId(id) && name && !rest.length &&
-    (name === 'original.epub' || /^[a-f0-9]{64}\.(png|jpeg|webp)$/.test(name)), 'library path');
-  return read(new File(Paths.document, path), LIMITS.archive);
-}
 
 // A dedicated cache root never contains Library files or the user's chosen destination.
 const rootDirectory = () => new Directory(Paths.cache, 'stowaway-exports-v1');
@@ -160,10 +126,13 @@ function temporary(): TemporaryBackup {
 const exporter = createBackupExport({
   allowed, foreground, temporary, cleanup,
   available: () => Paths.availableDiskSpace,
-  async library() { return { db: (await openNativeLibrary()).db, open }; },
+  async library() {
+    const { db, root } = await openNativeLibrary();
+    return { db, open: path => libraryFile(path, root) };
+  },
 });
 
-// Serialize the two Files flows through dismissal and cleanup. Preview never opens
+// Serialize the Files flows through dismissal and cleanup. Preview never opens
 // the normal Library and needs no reservation on the reader or the normal writer.
 let busy = false;
 export const libraryBackup: typeof exporter = {
@@ -207,5 +176,15 @@ export const libraryPreview = {
       return await previewBackup({ active, pick, allocate: allocatePreview, available: () => Paths.availableDiskSpace },
         signal, progress);
     } finally { busy = false; }
+  },
+};
+
+export const libraryRestore = {
+  async run(options: RestoreOptions): Promise<RestoreStatus> {
+    if (!allowed()) return 'unavailable';
+    if (busy) return 'busy';
+    busy = true;
+    try { return await restoreBackup(options, active, pick); }
+    finally { busy = false; }
   },
 };

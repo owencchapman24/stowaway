@@ -172,13 +172,13 @@ test.each(['public', 'unconfigured'] as const)('%s keeps reading and confirmed r
     await options.onSettled?.(); return { status: 'removed', cleanupPending: true };
   });
   render(<StoryContents />);
-  const label = 'Remove book ' + book.title + ' and all local state';
+  const label = 'Remove book ' + book.title + ' and its data from the current Library';
   await waitFor(() => expect(screen.getByLabelText(label)).toBeEnabled());
   expect(screen.queryByLabelText('Select Original File')).toBeNull();
   expect(screen.getByLabelText('Continue Reading')).toBeEnabled();
   press(label); confirm('Continue'); confirm('Cancel'); expect(manageFile).not.toHaveBeenCalled();
   press(label); confirm('Continue'); expect(manageFile).not.toHaveBeenCalled(); confirm('Remove Book');
-  await waitFor(() => expect(screen.getByText('Book removed from this device.')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Book removed from the current Library.')).toBeTruthy());
   expect(manageFile).toHaveBeenCalledTimes(1);
   expect(screen.queryByLabelText(label)).toBeNull();
   jest.mocked(recoverFiles).mockResolvedValueOnce({ removed: 1, pending: false });

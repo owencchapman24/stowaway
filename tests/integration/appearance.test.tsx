@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import Library from '../../src/app/index';
 import { StorageProvider, useStorage } from '../../src/storage/context';
 import { openStorage } from '../../src/storage/native';
+import { replaceSession, dismissRestoreNotice } from '../../src/storage/library-session';
 import { migrate } from '../../src/storage/migrations';
 import { createRepository } from '../../src/storage/repository';
 import { profiles } from '../../src/ui/theme';
@@ -58,6 +59,32 @@ test('failed App Style write keeps the selected profile and offers a truthful re
   expect(screen.getByText('✓ Stowaway')).toBeTruthy(); expect(await repo.getAppStyle()).toBe('stowaway');
   fireEvent.press(screen.getByLabelText('Use Classic app style'));
   await waitFor(() => expect(screen.getByText('✓ Classic')).toBeTruthy());
+});
+
+test('restoring remounts Library screens with the new repository, reading preferences and App Style', async () => {
+  const next = hostSqlite(join(folder, 'next.db'));
+  try {
+    await migrate(next.db);
+    const restored = createRepository(next.db);
+    await restored.savePreferences({ font: 'charter', fontSize: 22, theme: 'light' });
+    await restored.saveAppStyle('classic');
+    const mounts: ReturnType<typeof useStorage>[] = [];
+    function Screen() {
+      const current = useStorage();
+      useEffect(() => { mounts.push(current); }, [current]);
+      return <Library />;
+    }
+    render(<StorageProvider><Screen /></StorageProvider>);
+    await waitFor(() => expect(mounts.at(-1)?.repository).toBe(repo));
+    jest.mocked(openStorage).mockResolvedValue({ repository: restored, imageWarning: null });
+    await act(async () => { replaceSession(repo, true); });
+    await waitFor(() => expect(screen.getByText('App Style · Classic')).toBeTruthy());
+    expect(mounts.at(-1)?.repository).toBe(restored);
+    expect(mounts.at(-1)?.preferences).toMatchObject({ fontSize: 22, font: 'charter', theme: 'light' });
+    expect(screen.getByText(/Library restored/)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Dismiss restore notice'));
+    expect(screen.queryByText(/Library restored/)).toBeNull();
+  } finally { dismissRestoreNotice(); next.close(); }
 });
 
 test('App Style reconciles a committed write even when its driver rejects afterward', async () => {
