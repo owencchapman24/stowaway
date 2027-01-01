@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { AppState, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { usingTestLibrary } from '../config/backup-session';
 import type { PreviewCounts, PreviewPhase, PreviewResult } from '../backup/preview';
 import { libraryPreview } from '../sources/native-operations';
 import { AppearanceModal } from './appearance-modal';
@@ -36,8 +37,9 @@ export function BackupContents({ counts: c, bytes, restoring = false }: { counts
   return <>
     <InlineBanner tone="success" title="Backup checked" message={size + ' · Your Library is unchanged.'} />
     <InlineBanner tone="warning" title={restoring ? 'Review before replacing' : 'Preview only'}
-      message={'Restoring would replace your entire Library and settings. You could lose newer books and reading progress.' +
-        (restoring ? '' : ' To proceed, close this preview and choose Restore Backup.')} />
+      message={usingTestLibrary() ? 'Only an exact Harbor sample can replace the Test Library and its settings.' :
+        'Restoring would replace your entire Library and settings. You could lose newer books and reading progress.' +
+          (restoring ? '' : ' To proceed, close this preview and choose Restore Backup.')} />
     <Card>
       {rows.map(([label, value]) => <View key={label} accessible accessibilityLabel={label + ', ' + value}
         style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'space-between' }}>
@@ -84,7 +86,13 @@ export function BackupPreviewSheet({ onClose }: { onClose(): void }) {
   const verified = result?.status === 'verified';
   return <AppearanceModal visible title="Preview Backup" busy={!!phase} onClose={close}>
     {phase ? <OperationPanel title="Checking backup" message={steps[phase]} cancelLabel="Cancel preview" onCancel={cancel} /> : <>
-      {verified ? <BackupContents counts={result.counts} bytes={result.bytes} /> : <>
+      {verified ? <>
+        {usingTestLibrary() && result.testReport && <InlineBanner
+          title={result.testReport.matchesSample ? 'Harbor sample matched' : 'Different from the Harbor sample'}
+          tone={result.testReport.matchesSample ? 'success' : 'warning'}
+          message={`Preview took ${result.testReport.elapsedMs} ms · ${result.testReport.freeMiB} MiB free before staging.`} />}
+        <BackupContents counts={result.counts} bytes={result.bytes} />
+      </> : <>
         <AppText>Check what’s in a .stowaway file without changing your Library. Stowaway uses a temporary copy on this iPhone.</AppText>
         <InlineBanner tone="warning" title="Choose a backup you trust"
           message="Backups are unencrypted. Stowaway can check the contents but can’t tell who made the file." />

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, router } from 'expo-router';
-import { FlatList, Platform, View } from 'react-native';
+import { FlatList, View } from 'react-native';
+import { backupAllowed, usingTestLibrary } from '../config/backup-session';
 import type { AppStyle, ContinueReadingTarget, StorySummary } from '../domain/types';
 import { isStoryBusy, subscribeStoryOperations, subscribeStorySettled } from '../importing/ownership';
 import { useStorage } from '../storage/context';
@@ -21,7 +22,8 @@ export default function Library() {
   const [backup, setBackup] = useState<'export' | 'preview' | 'restore' | null>(null);
   const [notice, setNotice] = useState(restoreNotice);
   const backupOpen = useRef(false);
-  const allowBackup = Platform.OS === 'ios' && BUILD_AUDIENCE === 'internal-personal';
+  const allowBackup = backupAllowed();
+  const testing = usingTestLibrary();
   const [styleSaving, setStyleSaving] = useState(false);
   const [styleError, setStyleError] = useState<string | null>(null);
   const styleWrite = useRef(false);
@@ -64,7 +66,8 @@ export default function Library() {
   const backupDisabled = !loaded || !!error || refreshPending || styleSaving;
   return <AppScreen><View style={{ flex: 1 }} pointerEvents={backup ? 'none' : 'auto'} accessibilityElementsHidden={appearance || !!backup} importantForAccessibility={appearance || backup ? 'no-hide-descendants' : 'auto'}><FlatList data={stories} keyExtractor={(story) => story.id}
     contentContainerStyle={uiStyles.content} ListHeaderComponent={<View style={uiStyles.section}>
-      <ScreenHeader title="Stowaway" large action={<Button label="Add Story" text={filesAllowed ? '＋ Add' : '＋'} variant="tertiary" onPress={() => { if (!backupOpen.current) router.push('/add-story'); }} />} />
+      <ScreenHeader title={testing ? 'Test Library' : 'Stowaway'} large action={!testing && <Button label="Add Story" text={filesAllowed ? '＋ Add' : '＋'} variant="tertiary" onPress={() => { if (!backupOpen.current) router.push('/add-story'); }} />} />
+      {testing && <InlineBanner title="Backup test" message="Your personal Library is separate. Use only the Harbor sample. Close and reopen Stowaway to switch Libraries." />}
       {imageWarning && <InlineBanner tone="warning" message={imageWarning} />}
       {notice && loaded && !error && <InlineBanner tone={notice === 'restored' ? 'success' : 'warning'}
         message={notice === 'restored' ? 'Library restored. Your backup in Files is unchanged.' :
@@ -79,7 +82,7 @@ export default function Library() {
       {stories.length > 0 && <SectionHeader>Library</SectionHeader>}
     </View>} renderItem={({ item }) => <StoryRow story={item}
       onPress={() => { if (!backupOpen.current) router.push({ pathname: '/story', params: { story: item.id } }); }} />}
-    ListEmptyComponent={!loaded ? <LoadingState text="Opening your library…" /> : !error ? <View style={uiStyles.section}>
+    ListEmptyComponent={!loaded ? <LoadingState text="Opening your library…" /> : !error && !testing ? <View style={uiStyles.section}>
       <SectionHeader>No stories yet</SectionHeader><AppText>{filesAllowed ? 'Import an EPUB from Files or paste a public SpaceBattles thread URL.' : 'Paste a public SpaceBattles thread URL to build your offline library.'}</AppText>
       <Button label="Add your first story" text="Add Story" variant="primary" onPress={() => { if (!backupOpen.current) router.push('/add-story'); }} />
     </View> : null} ListFooterComponent={<View style={{ marginTop: 32, gap: 24 }}>

@@ -10,9 +10,12 @@ jest.mock('../src/images/native', () => ({ downloadNativeImages: jest.fn(), getS
 jest.mock('../src/storage/management-native', () => ({ manageNativeStory: jest.fn(), cleanupNativeStoryFiles: jest.fn() }));
 
 const envKey = 'EXPO_PUBLIC_STOWAWAY_BUILD_AUDIENCE';
+const testKey = 'EXPO_PUBLIC_STOWAWAY_BACKUP_DIAGNOSTIC';
+const originalTest = process.env.EXPO_PUBLIC_STOWAWAY_BACKUP_DIAGNOSTIC;
 const original = process.env.EXPO_PUBLIC_STOWAWAY_BUILD_AUDIENCE, originalDev = __DEV__;
 beforeEach(() => { jest.resetModules(); jest.clearAllMocks(); });
 afterEach(() => {
+  if (originalTest === undefined) delete process.env[testKey]; else process.env[testKey] = originalTest;
   if (original === undefined) delete process.env[envKey]; else process.env[envKey] = original;
   Reflect.set(global, '__DEV__', originalDev);
 });
@@ -75,4 +78,37 @@ test('internal standalone release JS retains acquisition independently of __DEV_
   const result = { story: null, failure: null }; run.mockResolvedValue(result);
   const repo = {} as Repository;
   expect(await sourceOperations.importStory(story.sourceUrl, repo)).toBe(result); expect(run).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ['public', 'enabled', 'ios'], ['unconfigured', 'enabled', 'ios'], ['internal-personal', 'enabled', 'android'],
+  ['internal-personal', 'disabled', 'ios'], ['internal-personal', 'enabled ', 'ios'],
+])('test storage cannot be selected for %s with flag %s on %s', (value, flag, os) => {
+  process.env[envKey] = value;
+  process.env[testKey] = flag;
+  const { Platform } = jest.requireActual('react-native');
+  const previous = Platform.OS;
+  try {
+    Platform.OS = os;
+    const session = jest.requireActual<typeof import('../src/config/backup-session')>('../src/config/backup-session');
+    expect(session.chooseAtLaunch()).toBe(false);
+    expect(session.chooseLibrary('test')).toBe(false);
+    expect(session.usingTestLibrary()).toBe(false);
+  } finally { Platform.OS = previous; }
+});
+
+test('a facade created before the choice refuses remote work and EPUB selection in the Test Library', async () => {
+  process.env[envKey] = 'internal-personal';
+  process.env[testKey] = 'enabled';
+  const { sourceOperations, runNativeDiagnostic } = jest.requireActual<typeof import('../src/sources/native-operations')>('../src/sources/native-operations');
+  const session = jest.requireActual<typeof import('../src/config/backup-session')>('../src/config/backup-session');
+  expect(session.chooseLibrary('test')).toBe(true);
+  const repo = {} as Repository;
+  for (const pending of [sourceOperations.importStory(story.sourceUrl, repo), sourceOperations.resumeStory(story, repo),
+    sourceOperations.updateStory(story, repo), sourceOperations.downloadImages(story, repo)]) {
+    expect((await pending).failure).toMatchObject({ code: 'policy-disabled' });
+  }
+  await expect(sourceOperations.importFile()).rejects.toMatchObject({ code: 'policy-disabled' });
+  expect(() => runNativeDiagnostic(story.sourceUrl)).toThrow();
+  expect(jest.requireMock('expo/fetch').fetch).not.toHaveBeenCalled();
 });

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
+import { usingTestLibrary } from '../config/backup-session';
 import { useFocusEffect } from 'expo-router';
 import type { PreviewCounts } from '../backup/preview';
 import type { RestorePhase, RestoreStatus } from '../backup/restore';
@@ -18,6 +19,7 @@ const stages: Record<RestorePhase, string> = {
   switching: 'Switching Libraries. Keep Stowaway open.',
 };
 const feedback: Record<RestoreStatus, string> = {
+  'sample-only': 'Only the original Harbor sample can replace the Test Library. Select Harbor.stowaway.',
   cancelled: 'Restore cancelled. Your Library is unchanged.',
   busy: 'Finish reading or wait for Library changes to finish, then try again.',
   picker: 'Couldn’t read this file. Check that it’s available in Files.',
@@ -93,8 +95,10 @@ export function RestoreSheet({ onClose }: { onClose(): void }) {
   function confirm(item: Review) {
     if (!focused.current || pending.current !== item || alertOpen.current) return;
     alertOpen.current = true;
-    Alert.alert('Replace your entire Library?',
-      'This replaces all stories, books, reading progress and settings on this iPhone. Newer changes will be lost. There is no Undo.',
+    const test = usingTestLibrary();
+    Alert.alert(test ? 'Replace the Test Library?' : 'Replace your entire Library?',
+      test ? 'This replaces only test books, progress and settings. Your personal Library stays separate. There is no Undo.' :
+        'This replaces all stories, books, reading progress and settings on this iPhone. Newer changes will be lost. There is no Undo.',
       [{ text: 'Keep Current Library', style: 'cancel', onPress: () => item.finish('cancel') },
         { text: 'Replace Library', style: 'destructive', onPress: () => item.finish('replace') }],
       { cancelable: true, onDismiss: () => item.finish('cancel') });
@@ -118,7 +122,8 @@ export function RestoreSheet({ onClose }: { onClose(): void }) {
         {status && <InlineBanner tone={status === 'cancelled' ? 'info' : status === 'restored' ? 'success' : 'warning'}
           message={feedback[status]} />}
         {status !== 'restored' && status !== 'uncertain' && <>
-          <AppText>Choose a backup to review before replacing your entire Library. Back up your current Library first to keep newer changes.</AppText>
+          <AppText>{usingTestLibrary() ? 'Choose the Harbor sample to replace only the Test Library. Keep personal backups out of this test.' :
+            'Choose a backup to review before replacing your entire Library. Back up your current Library first to keep newer changes.'}</AppText>
           <InlineBanner tone="warning" title="Choose a backup you trust"
             message="Backups are unencrypted. Checking the file can’t tell you who created it." />
           <AppText tone="secondary">Keep Stowaway open. Restoring needs extra storage because Stowaway keeps the previous files on this iPhone.</AppText>

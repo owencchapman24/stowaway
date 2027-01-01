@@ -1,11 +1,11 @@
-import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
+import type { SQLiteDatabase } from 'expo-sqlite';
 import { Paths } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import { migrate } from './migrations';
 import { compileFixture, createRepository } from './repository';
 import { stageBundledImage } from './files';
 import { bindRoot, replaceSession } from './library-session';
-import { generations, originalName, reopenGeneration, requireLibraryVersion } from './library-location';
+import { generationPath, openOriginal, originalDocuments, reopenGeneration, requireLibraryVersion } from './library-location';
 import { legacy, selection } from './library-selection';
 
 export const bundledFixture = () => compileFixture(value =>
@@ -27,17 +27,17 @@ export type NativeLibrary = Awaited<ReturnType<typeof prepareLibrary>>;
 let initialization: Promise<NativeLibrary> | null = null;
 
 async function initialize() {
-  const original = await openDatabaseAsync(originalName);
+  const original = await openOriginal();
   let db: SQLiteDatabase | null = original;
   try {
-    const hasRoots = Paths.info(Paths.join(Paths.document, generations)).exists;
+    const hasRoots = Paths.info(generationPath()).exists;
     if (hasRoots) await requireLibraryVersion(original);
     await migrate(original);
     const state = await selection(original);
     // A missing selector after a restore must not silently open an empty or stale Library.
     if (!state && hasRoots) throw Error('Library selection missing.');
     const id = state?.active ?? legacy;
-    if (id === legacy) return await prepareLibrary(original, id);
+    if (id === legacy) return await prepareLibrary(original, id, originalDocuments());
     db = null;
     await original.closeAsync();
     const current = await reopenGeneration(id);

@@ -7,6 +7,7 @@ import type { ImportProgress } from '../importing/import-story';
 import { sourceOperations } from '../sources/native-operations';
 import { SourceOperationFailure, type SourceUpdateResult, type SourceImageResult } from '../sources/operations';
 import { BUILD_AUDIENCE } from '../config/build-audience';
+import { usingTestLibrary } from '../config/backup-session';
 import { storyOrigin, type SourceOperation } from '../domain/source-capabilities';
 import { sourceEligibility } from '../sources/registry';
 import { describeUpdate } from '../importing/update-summary';
@@ -66,7 +67,7 @@ function Contents({ id }: { id: string }) {
   const ownedElsewhere = useSyncExternalStore(subscribeStoryOperations, () => isStoryBusy(id));
   const busy = running || savingRead || managing || ownedElsewhere || refreshingForeign;
   const abort = useRef<AbortController | null>(null);
-  const can = (action: SourceOperation) => sourceEligibility(story && storyOrigin(story), action, BUILD_AUDIENCE).status === 'allowed';
+  const can = (action: SourceOperation) => sourceEligibility(story && storyOrigin(story), action, BUILD_AUDIENCE, usingTestLibrary()).status === 'allowed';
   // Cancellation does not settle a transaction whose COMMIT is already underway.
   usePreventRemove(busy, () => {});
   const focused = useRef(false);

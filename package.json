@@ -23,8 +23,10 @@
     "epub:parser-benchmark": "node scripts/epub-parser-benchmark.cjs",
     "epub:fixtures": "node scripts/epub-host-report.cjs --fixtures",
     "epub:iphone": "node scripts/epub-iphone.cjs",
+    "backup:iphone": "node scripts/backup-iphone.cjs --transfer",
     "test:lint-boundary": "node --test --test-reporter=spec tests/lint-boundary.test.cjs",
-    "check": "npm run typecheck && npm run lint && npm run test:lint-boundary && npm test"
+    "test:backup-iphone": "node scripts/backup-iphone.cjs",
+    "check": "npm run typecheck && npm run lint && npm run test:lint-boundary && npm test && npm run test:backup-iphone"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",

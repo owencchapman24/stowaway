@@ -36,9 +36,12 @@ export function sourceDescriptor(origin: unknown): SourceDescriptor | null {
 }
 
 /** Pure support/policy decision. Runtime busy, identity and source validators remain separate. */
-export function sourceEligibility(origin: unknown, operation: SourceOperation, audience: unknown): Eligibility {
+export function sourceEligibility(origin: unknown, operation: SourceOperation, audience: unknown, testLibrary = false): Eligibility {
   const descriptor = sourceDescriptor(origin);
   if (!descriptor) return { status: 'unsupported', reason: 'source', message: 'This source is not supported by Stowaway.' };
+  if (testLibrary && (operation === 'view-source' || descriptor.acquisition.includes(operation as AcquisitionOperation))) {
+    return { status: 'policy-disabled', message: 'Imports and source access are off in the Test Library.' };
+  }
   if (descriptor.local.includes(operation as LocalOperation)) return { status: 'allowed' };
   if (!descriptor.acquisition.includes(operation as AcquisitionOperation)) {
     return { status: 'unsupported', reason: 'operation', message: 'This operation is not supported for this source.' };

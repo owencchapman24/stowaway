@@ -19,7 +19,8 @@ export interface PreviewCounts {
 
 export type PreviewPhase = 'choosing' | 'checking' | 'validating' | 'counting';
 export type PreviewResult = { cleanupPending: boolean } & (
-  | { status: 'verified'; counts: PreviewCounts; bytes: number }
+  | { status: 'verified'; counts: PreviewCounts; bytes: number;
+      testReport?: { matchesSample: boolean; elapsedMs: number; freeMiB: number } }
   | { status: 'unavailable' | 'busy' | 'cancelled' | 'picker' | 'size' | 'space' | 'invalid' | 'storage' }
 );
 

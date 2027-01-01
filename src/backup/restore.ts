@@ -1,11 +1,12 @@
 import { randomUUID } from 'expo-crypto';
 import { Paths } from 'expo-file-system';
-import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { usingTestLibrary } from '../config/backup-session';
 import { LIMITS } from '../epub-spike/limits';
 import type { Seekable } from '../epub-spike/zip';
 import { beginLibrarySnapshot } from '../importing/ownership';
 import { suspendWrites, type SqlDatabase } from '../storage/database';
-import { originalName, reopenGeneration } from '../storage/library-location';
+import { openOriginal, reopenGeneration } from '../storage/library-location';
 import { legacy, sameSelection, selection, selectLibrary, type Selection } from '../storage/library-selection';
 import { openNativeLibrary, publishLibrary, type NativeLibrary } from '../storage/native-library';
 import { stageLibraryBackup } from './library';
@@ -16,7 +17,7 @@ import { ensure } from './stream';
 import { verifyRestore } from './verify-restore';
 
 export type RestorePhase = PreviewPhase | 'staging' | 'reopening' | 'switching';
-export type RestoreStatus = Exclude<PreviewResult['status'], 'verified'> | 'restored' | 'uncertain' | 'cleanup' | 'preview-cleanup';
+export type RestoreStatus = Exclude<PreviewResult['status'], 'verified'> | 'restored' | 'uncertain' | 'cleanup' | 'preview-cleanup' | 'sample-only';
 export interface RestoreOptions {
   signal: AbortSignal;
   progress(phase: RestorePhase): void;
@@ -25,6 +26,9 @@ export interface RestoreOptions {
 
 const available = () => Paths.availableDiskSpace;
 const protectedIds = new Set<string>();
+// The host acceptance run regenerates this synthetic v1 snapshot. Check it
+// before allocating even a preview for a proposed test replacement.
+export const sampleChecksum = 'faf7ee300889f87123ea2576f8b022d64a6ab881d5b99f58b86db34570141eef';
 
 async function abandon(catalog: SqlDatabase, state: Selection, retry = false) {
   const id = state.pending;
@@ -75,9 +79,14 @@ export async function restoreBackup(options: RestoreOptions, active: () => boole
     const preview = await previewBackup({
       active, available,
       pick: async () => ({ get size() { return file.size; }, read: (at, n) => file.read(at, n), close() {} }),
-      allocate: digest => { checksum = digest; return allocatePreview(); },
+      allocate: digest => {
+        checksum = digest;
+        ensure(!usingTestLibrary() || checksum === sampleChecksum, 'sample only');
+        return allocatePreview();
+      },
     }, signal, progress);
     if (preview.cleanupPending) return 'preview-cleanup';
+    if (usingTestLibrary() && checksum && checksum !== sampleChecksum) return 'sample-only';
     if (preview.status !== 'verified') return preview.status;
     failure = 'storage';
     guard();
@@ -87,7 +96,7 @@ export async function restoreBackup(options: RestoreOptions, active: () => boole
       return Number.isSafeInteger(free) && free >= LIMITS.reserve + 2 * preview.bytes;
     };
     if (!space()) return 'space';
-    const original = catalog = await openDatabaseAsync(originalName, { useNewConnection: true });
+    const original = catalog = await openOriginal(true);
     const prior = { active: current.id, pending: null };
     let recorded = await selection(original);
     if (!recorded && current.id === legacy) recorded = await selectLibrary(original, null, prior, guard);
