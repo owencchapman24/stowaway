@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { usingTestLibrary } from '../config/backup-session';
 import type { ExportPhase, ExportResult } from '../backup/export';
 import { libraryBackup } from '../sources/native-operations';
 import { AppearanceModal } from './appearance-modal';
@@ -84,9 +85,11 @@ export function BackupSheet({ onClose }: { onClose(): void }) {
       : <OperationPanel title="Creating backup" message={stages[phase]} cancelLabel="Cancel backup" onCancel={cancel} />)
       : <>
         {result?.status !== 'saved' && <>
-          <AppText>Save your stories, original EPUBs, downloaded images, reading progress and settings in one file.</AppText>
+          <AppText>{usingTestLibrary() ? 'Save just the Test Library. For an exact match, export before reading or changing any settings.' :
+            'Save your stories, original EPUBs, downloaded images, reading progress and settings in one file.'}</AppText>
           <InlineBanner tone="warning" title="This file is unencrypted" message="Anyone with the file can read your Library. Choose a private folder in Files." />
-          <AppText tone="secondary">Keep Stowaway open until the copy is verified. Restoring a backup on iPhone replaces the entire Library.</AppText>
+          <AppText tone="secondary">Keep Stowaway open until the copy is verified. {usingTestLibrary()
+            ? 'Then open Preview Backup and choose the new file.' : 'Restoring a backup on iPhone replaces the entire Library.'}</AppText>
         </>}
         {result && feedback(result)}
         {result?.status !== 'saved' && <Button variant="primary" label="Create backup" text="Create Backup" onPress={() => { void start(); }} />}

@@ -1,7 +1,7 @@
-import { AppState, Platform } from 'react-native';
+import { AppState } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
-import { BUILD_AUDIENCE } from '../config/build-audience';
+import { backupAllowed as allowed, usingTestLibrary } from '../config/backup-session';
 import { isAttemptId } from '../storage/epub-validation';
 import { libraryFile, read } from './native-files';
 import { openNativeLibrary } from '../storage/native-library';
@@ -9,13 +9,12 @@ import { createBackupExport, type TemporaryBackup } from './export';
 import { previewBackup, type PreviewPhase, type PreviewResult } from './preview';
 import { allocatePreview, clearPreviews } from './preview-storage';
 import { bounds, ensure } from './stream';
-import { restoreBackup, type RestoreOptions, type RestoreStatus } from './restore';
+import { restoreBackup, sampleChecksum, type RestoreOptions, type RestoreStatus } from './restore';
 
-const allowed = () => Platform.OS === 'ios' && BUILD_AUDIENCE === 'internal-personal';
 const foreground = () => AppState.currentState === 'active';
 
 // A dedicated cache root never contains Library files or the user's chosen destination.
-const rootDirectory = () => new Directory(Paths.cache, 'stowaway-exports-v1');
+const rootDirectory = () => new Directory(Paths.cache, usingTestLibrary() ? 'stowaway-test-exports-v1' : 'stowaway-exports-v1');
 function workspace(root: Directory, key: string) {
   const date = key.slice(0, 10), id = key.slice(11);
   ensure(/^\d{4}-\d{2}-\d{2}-/.test(key) && isAttemptId(id), 'temporary ID');
@@ -173,8 +172,26 @@ export const libraryPreview = {
     if (busy) return { status: 'busy', cleanupPending: false };
     busy = true;
     try {
-      return await previewBackup({ active, pick, allocate: allocatePreview, available: () => Paths.availableDiskSpace },
-        signal, progress);
+      // Report only after complete verification. Never expose a digest or
+      // reuse a previous preview to approve a replacement.
+      const testing = usingTestLibrary();
+      let matchesSample = false, started = 0, freeMiB = 0;
+      const result = await previewBackup({ active, pick,
+        allocate(digest) {
+          matchesSample = testing && digest === sampleChecksum;
+          return allocatePreview();
+        },
+        available() {
+          const free = Paths.availableDiskSpace;
+          if (testing) freeMiB = Math.floor(free / 1048576);
+          return free;
+        },
+      }, signal, phase => {
+        if (testing && phase === 'checking') started = performance.now();
+        progress(phase);
+      });
+      if (!testing || result.status !== 'verified') return result;
+      return { ...result, testReport: { matchesSample, freeMiB, elapsedMs: Math.round(performance.now() - started) } };
     } finally { busy = false; }
   },
 };

@@ -1,12 +1,13 @@
 import { randomUUID } from 'expo-crypto';
 import { Directory, File, FileMode, Paths, type FileHandle } from 'expo-file-system';
 import { openDatabaseAsync } from 'expo-sqlite';
+import { usingTestLibrary } from '../config/backup-session';
 import { isAttemptId } from '../storage/epub-validation';
 import type { StageFiles } from './files';
 import type { BackupStage } from './library';
 import { bounds, ensure } from './stream';
 
-const root = () => new Directory(Paths.cache, 'stowaway-previews-v1');
+const root = () => new Directory(Paths.cache, usingTestLibrary() ? 'stowaway-test-previews-v1' : 'stowaway-previews-v1');
 const database = 'preview.db';
 const sqliteFiles = [database, database + '-wal', database + '-shm', database + '-journal'];
 const inUse = new Set<string>();

@@ -27,3 +27,8 @@ jobs:
           CI: '1'
           EXPO_PUBLIC_STOWAWAY_BUILD_AUDIENCE: internal-personal
           EXPO_PUBLIC_STOWAWAY_EPUB_DIAGNOSTIC: enabled
+      - run: npx expo export --platform ios --output-dir dist/backup-internal
+        env:
+          CI: '1'
+          EXPO_PUBLIC_STOWAWAY_BUILD_AUDIENCE: internal-personal
+          EXPO_PUBLIC_STOWAWAY_BACKUP_DIAGNOSTIC: enabled

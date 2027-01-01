@@ -27,9 +27,10 @@ export type SourceImageResult = WithDenial<Awaited<ReturnType<SourceServices['do
 
 /** No native imports, IO or ownership here. Legacy services own allowed-path settlement. */
 type FileServices = Pick<typeof import('../importing/epub-native'), 'importFile' | 'manageFile' | 'recoverFiles'>;
-export function createSourceOperations(audience: unknown, services: SourceServices, files?: FileServices) {
+export function createSourceOperations(audience: unknown, services: SourceServices, files?: FileServices,
+  testLibrary: () => boolean = () => false) {
   function denial(origin: unknown, operation: Parameters<typeof sourceEligibility>[1]) {
-    const eligibility = sourceEligibility(origin, operation, audience);
+    const eligibility = sourceEligibility(origin, operation, audience, testLibrary());
     return eligibility.status === 'allowed' ? null : new SourceOperationFailure(eligibility);
   }
   function unsupported() {

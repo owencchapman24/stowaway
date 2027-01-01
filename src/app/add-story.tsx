@@ -6,6 +6,7 @@ import { sourceOperations } from '../sources/native-operations';
 import type { ImportProgress } from '../importing/import-story';
 import type { SourceImportResult } from '../sources/operations';
 import { BUILD_AUDIENCE } from '../config/build-audience';
+import { usingTestLibrary } from '../config/backup-session';
 import { storyOrigin } from '../domain/source-capabilities';
 import type { StoryMetadata } from '../domain/types';
 import { EPUB_ORIGIN, sourceEligibility, SPACEBATTLES_ORIGIN } from '../sources/registry';
@@ -37,11 +38,11 @@ function AddStoryForm({ id }: { id: string }) {
   // A failed attempt can have no summary; retain the loaded route identity for explicit retry.
   const operationStory = story ?? resumeTarget;
   const eligibility = sourceEligibility(operationStory ? storyOrigin(operationStory) : id ? null : SPACEBATTLES_ORIGIN,
-    id || story ? 'resume' : 'import', BUILD_AUDIENCE);
+    id || story ? 'resume' : 'import', BUILD_AUDIENCE, usingTestLibrary());
   const abort = useRef<AbortController | null>(null);
   const fileActive = useRef(false);
   const [fileBusy, setFileBusy] = useState(false);
-  const filesAllowed = !id && sourceEligibility(EPUB_ORIGIN, 'import-file', BUILD_AUDIENCE).status === 'allowed';
+  const filesAllowed = !id && sourceEligibility(EPUB_ORIGIN, 'import-file', BUILD_AUDIENCE, usingTestLibrary()).status === 'allowed';
   usePreventRemove(fileBusy, () => { abort.current?.abort(); });
   const mounted = useRef(true);
   useEffect(() => {

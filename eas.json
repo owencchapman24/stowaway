@@ -20,6 +20,13 @@
         "EXPO_PUBLIC_STOWAWAY_EPUB_DIAGNOSTIC": "enabled"
       }
     },
+    "backup-diagnostic": {
+      "extends": "preview",
+      "env": {
+        "EXPO_PUBLIC_STOWAWAY_BUILD_AUDIENCE": "internal-personal",
+        "EXPO_PUBLIC_STOWAWAY_BACKUP_DIAGNOSTIC": "enabled"
+      }
+    },
     "production": {
       "autoIncrement": true,
       "distribution": "store",
